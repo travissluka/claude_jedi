@@ -76,15 +76,11 @@ Configured via `local ensemble DA: { solver: "<name>" }`:
 |--------|-------------|
 | `Deterministic LETKF` | Local Ensemble Transform Kalman Filter (Hunt et al. 2007) |
 | `Stochastic LETKF` | LETKF with perturbed observations |
-| `Deterministic GETKF` | Generalized ETKF with model-space localization (Lei 2018) |
+| `Deterministic GETKF` | Generalized ETKF with modulated-ensemble vertical localization (Lei 2018) |
 | `Stochastic GETKF` | GETKF with perturbed observations |
-| `EAKF` | Ensemble Adjustment Kalman Filter: sequential scalar-obs update (Anderson 2003); derives from `SequentialEnsembleSolver` |
+| `EAKF` | Ensemble Adjustment Kalman Filter, serial scalar-obs update (Anderson 2003) |
 
-LETKF and GETKF derive from `LocalEnsembleSolver` (iterate over grid points, solve local analysis using all nearby obs at once). They drive obs-space R-localization through `ObsLocalization::computeLocalization(GeometryIterator, ObsVector)`. Optional **Nerger et al. (2012) regulation factor** for LETKF obs localization: enabled via `local ensemble DA.use nerger regulation: true` (default `false`); applies only to diagonal R; computed per-observation in `LocalEnsembleSolver::computeNergerLocalR()`. Tested with `letkf_nerger_localization` (L95). QC rejections affecting only some members are propagated to all: `LocalEnsembleSolver::applyAssimilatedMask` (overload taking `Observations_`) and `GETKFSolver::computeHofX` call `updateAssimilatedMask` so the assimilated mask matches across the ensemble-mean H(x), every modulated `HZb`, and the member `Yb`. The `obs localizations` YAML subsection is optional (absent config yields an empty localization set).
-
-EAKF derives from `SequentialEnsembleSolver` (iterate over observations, update one obs at a time against all model state points within localization radius). Uses the scalar `ObsLocalization::computeLocalization(Point3, Point3) → double` (0.0–1.0) for each obs/state pair; both points carry a real vertical coordinate (ioda's `iterator vertical coordinate` YAML key). **Gotcha:** nothing checks that the geometry-iterator and obs-iterator vertical coordinates are compatible (e.g. pressure vs. height), so mixed-coordinate localization configs silently produce nonsense. The protected `obsEnsembleUpdate` hook takes/returns `Eigen::VectorXd` (double precision, no float cast). `SequentialEnsembleSolver` wires in inflation matching LETKF semantics, prior `mult` (applied as sqrt on Xa/yb) and posterior `rtpp`/`rtps`, plus a no-obs early-exit (analysis = background). Tested with `sequential_enkf` (L95, QG) and `sequential_enkf_noobs`. `DeparturesEnsemble::packEigen()` caches member-0 `Departures` (`dep0_`), invalidated when member 0 is re-set.
-
-Optional online **Degrees-of-Freedom-for-Signal (DFS)** estimator for LETKF/ETKF (`assimilation/DFSCalculator.h`, Hu et al. 2025): enabled via `local ensemble DA.dfs: true`. Computes per-obs DFS from the analysis weights (`diag((Wa·Yb)ᵀ(Wa·Yb)) ⊙ invR / (nens-1)`), logs per-block means, and writes a per-obs `DFS` variable to the obspace netCDF. Wired into `LocalEnsembleSolver` (ctor + `measurementUpdate`) and `DeterministicLETKF::measurementUpdate`. Single-task only: throws `NotImplemented` under MPI-distributed obs.
+See [ensemble-da.md](ensemble-da.md#local-ensemble-solvers).
 
 ## Cost Functions (5 total)
 
@@ -106,7 +102,7 @@ Every variational cost function minimizes `J(x) = Jb + Jo [+ Jc]` where Jb is th
 
 **`ObsSpaces` construction**: `ObsSpaces<OBS>` takes the *whole* `observations:` section, not the `observers:` list. The obs-space specs must sit under an `observers:` key; if it is absent the constructor throws `eckit::UserError`. Keys placed directly under `observations:` become per-obs-space defaults, applied by `detail::applyObsSpaceDefaults` in `base/ObsSpaces.h`. Recognized keys: `obs data container: ObsGroup|OSDF` (sets each space's `use data frame container` bool) and `max io pool size: <int>` (sets each space's `io pool.max pool size`, must be >= 1). Obs-space-level settings always win. `ObsSpaces::redistribute(config)` re-decomposes each space whose obs-space config has a `redistribution` sub-config (refuses while any `ObsDataVector` is still attached). `CostJo`, `HofX3D`, `HofX4D`, and `LocalEnsembleDA` pass the full section. `test/interface/ObsTestsFixture.h` also accepts a bare `observers` sequence, with a deprecation warning.
 
-**Non-const obs aux during H(x)**: `ObsOperatorBase::simulateObs`, `interface::ObsOperator::simulateObs`, and `Observer(s)::initialize` take `ObsAuxControl_ &` **non-const**, so an obs operator may initialize its bias coefficients while computing H(x) (see the ufo VarBC cold start). `CostJo::setPostProc` `const_cast`s `xx.obsVar()`, and `LocalEnsembleSolver::computeHofX` drops `const` on its `ObsAux_`. `CostJbObsAux` reads `obs bias.cold start.enable` per obs space and, on the first outer loop, adopts the cold-started coefficients as the Jb background so Jb does not pull them back toward zero. Every `OBS::ObsOperator::simulateObs` must match this signature.
+**Non-const obs aux during H(x)**: `ObsOperatorBase::simulateObs`, `interface::ObsOperator::simulateObs`, and `Observer(s)::initialize` take `ObsAuxControl_ &` **non-const**, so an obs operator may initialize its bias coefficients while computing H(x) (see the ufo VarBC cold start). `CostJo::setPostProc` `const_cast`s `xx.obsVar()`; on the ensemble side `EnsembleObserversBase::computeHofX4D` takes `ObsAux_ &` non-const, and `NonlinearEnsembleObservers`/`LinearEnsembleObservers::computeHofX` build a local `ObsAux_` per call. `CostJbObsAux` reads `obs bias.cold start.enable` per obs space and, on the first outer loop, adopts the cold-started coefficients as the Jb background so Jb does not pull them back toward zero. Every `OBS::ObsOperator::simulateObs` must match this signature.
 
 **Outer/inner loops** (`Variational::execute`): outer loop does NL model eval + relinearization of B/TLM/H; inner loop runs the minimizer against the linearized problem to produce δx; update `x ← x + δx`; repeat.
 
@@ -114,18 +110,11 @@ Every variational cost function minimizes `J(x) = Jb + Jo [+ Jc]` where Jb is th
 
 ## Ensemble Inflation Options
 
-Configured within `local ensemble DA` section:
-
-- **RTPP** (`rtpp`): Relaxation To Prior Perturbation: blends analysis perturbations with prior perturbations. Value 0–1 (0 = pure analysis, 1 = pure prior).
-- **RTPS** (`rtps`): Relaxation To Prior Spread: relaxes analysis spread toward prior spread. Value 0–1. Multiplier is γ = (1−α) + α·(σ_b/σ_a). For an `IncrementSet`, inflation uses the incremental form `dxa_i ← γ·dxa_i + (γ−1)·(xb'_i − dxa_mean)` so increment- and state-based paths give equivalent results. Reference: Inverarity et al. 2023 §3 (QJRMS, doi:10.1002/qj.4431).
-- **Multiplicative** (`mult`): Uniform multiplicative inflation factor applied to all perturbations.
+See [ensemble-da.md](ensemble-da.md#inflation).
 
 ## Observation Distribution Modes
 
-How observations are distributed across MPI tasks (`ioda::Distribution` implementations):
-- **RoundRobin**: cyclic assignment of obs to ranks (default)
-- **Halo**: each rank gets obs within a geographic halo of its model domain; used for localized ensemble methods
-- **InefficientDistribution**: all obs on all ranks (testing/debugging only)
+See [ioda.md](ioda.md#obs-distributions). Local ensemble DA uses `Halo` (patch `center`/`radius` injected by `LocalEnsembleDA`).
 
 ## PseudoModel
 
@@ -133,13 +122,7 @@ How observations are distributed across MPI tasks (`ioda::Distribution` implemen
 
 ## Cross-Validation (LocalEnsembleDA)
 
-Reduces ensemble inbreeding by splitting the ensemble into subensembles:
-```yaml
-cross validation:
-  number of subensembles: 5
-  splitting method: Contiguous  # or Random
-```
-Each member is updated using statistics computed from other subensembles only.
+See [ensemble-da.md](ensemble-da.md#letkf--getkf-grid-point-loop).
 
 ## Helper Applications (`runs/`)
 
@@ -153,26 +136,11 @@ Beyond the main DA applications, oops provides:
 
 ## LocalEnsembleDA Driver Options
 
-```yaml
-driver:
-  read HX from disk: false        # compute or read H(x) at runtime
-  do posterior observer: true      # compute posterior H(x) for oma stats
-  run as observer only: false      # only compute HX offline
-  save posterior mean: false
-  save posterior ensemble: true
-  save prior variance: false
-  save posterior variance: false
-local ensemble DA:
-  use linear observer: false      # true: H linearized about the ensemble mean (Shlyaeva & Whitaker 2018)
-```
-
-**Ensemble observers** (`base/`): `EnsembleObserversBase` with two implementations selected by `use linear observer`: `NonlinearEnsembleObservers` (default, nonlinear H per member) and `LinearEnsembleObservers` (nonlinear H on the mean plus `ObserversTLAD` applied to perturbations). Both also handle GETKF modulated-ensemble H(x).
-
-**Obs redistribution**: an obs space opts in with an `obs space.redistribution` sub-config (requires the dataframe ioda backend); `LocalEnsembleDA` fills in its patch `center`/`radius` (as it does for a Halo `distribution`) and calls `obsdb.redistribute()` after the prior H(x), so a one-step L/GETKF can compute H(x) on one decomposition and solve on the patch decomposition. Prior QC flags are saved and carried to the posterior observer.
+See [ensemble-da.md](ensemble-da.md#localensembleda-flow-localensembledaexecute).
 
 ## Factory Pattern
 
-New minimizers, cost functions, covariances, inflation methods, and local ensemble solvers are registered via factory macros and instantiated by name from YAML config. The `instantiate*Factory.h` headers in each subsystem trigger factory registration.
+See [factory-pattern.md](factory-pattern.md#instantiatefactory-pattern). Minimizers, cost functions, covariances, inflation methods, and local ensemble solvers are all selected by name from YAML.
 
 ## YAML Configuration
 
@@ -180,16 +148,11 @@ All applications are driven by YAML files. Test configs live in `l95/test/testin
 
 ## Data Flow (Variational DA)
 
-1. `Variational` application reads config → constructs `CostFunction` (via factory)
-2. `IncrementalAssimilation` runs outer loops calling a `Minimizer` (via factory)
-3. Minimizer solves in the control space using `HessianMatrix` (applies `HMatrix`, `HtMatrix`, `BMatrix`, `RinvMatrix`)
-4. Analysis increment applied back to background state
+See [observation-data-flow.md](observation-data-flow.md#3dvar-cycle-end-to-end).
 
 ## Data Flow (Local Ensemble DA)
 
-1. `LocalEnsembleDA` application runs forecast ensemble → computes `HofX` for each member
-2. `LocalEnsembleSolver` (e.g., `LETKFSolver`) iterates over `GeometryIterator` grid points
-3. At each point: localize observations, solve local analysis, update ensemble
+See [ensemble-da.md](ensemble-da.md#applications).
 
 ## Cross-Repo Interfaces
 
@@ -198,6 +161,6 @@ oops defines the `MODEL` and `OBS` template contracts that all other repos imple
 - **Model repos** (fv3-jedi, mpas-jedi, pyiri-jedi) implement `MODEL` traits: Geometry, State, Increment, Model, etc.
 - **UFO/IODA** implement `OBS` traits via `ufo::ObsTraits`: ObsSpace (ioda), ObsOperator (ufo), GeoVaLs (ufo)
 - **SABER** registers as a covariance model via `saber::instantiateCovarFactory<MODEL>()`
-- **GetValues** (`base/GetValues.h`) bridges MODEL state to OBS operators by interpolating to obs locations. One interpolator per sampling method covers all local obs, concatenated in ascending obs-owning-task order; `base/ObsRedistributor.{h,cc}` (`splitByTask`/`joinTasks`) converts these per-sampling-method buffers to per-task MPI buffers. Buffer layout (`ObsBufferDescriptor`) and time weighting (`TimeInterpolationAccumulator`) are covered in `cross-repo-interactions.md`.
+- **GetValues** (`base/GetValues.h`) bridges MODEL state to OBS operators by interpolating to obs locations; see [cross-repo-interactions.md](cross-repo-interactions.md#how-getvalues-bridges-model-to-observations).
 
 See `claude/cross-repo-interactions.md` for full details.

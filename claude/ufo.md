@@ -181,17 +181,7 @@ obs bias:
 
 ### Localization (`src/ufo/obslocalization/`)
 
-| Factory name | Class | Notes |
-|---|---|---|
-| `Horizontal Box car` | `ObsHorLocalization` | KD-tree search; half-chord angle clamped to π/2 for very large lengthscales |
-| `Horizontal Gaspari-Cohn` | `ObsHorLocGC99` | smooth taper |
-| `Horizontal SOAR` | `ObsHorLocSOAR` | second-order autoregressive |
-| `Vertical localization` | `ObsVertLocalization` | Box Car / Gaspari Cohn / SOAR; optional `log transform`; 0 beyond `vertical lengthscale` |
-| `3D Gaspari-Cohn` | `Obs3DLocalization` | ellipsoidal `gc99(sqrt((rH/LH)^2 + (rV/LV)^2))` |
-
-`ObsLocalizationBase` has two `computeLocalization` overloads: `(GeometryIterator, ObsVector&)` for LETKF/GETKF R-localization, and scalar `(Point3, Point3) → double` for `oops::SequentialEnsembleSolver`/EAKF. The Point3 default ABORTs; all five classes above override it (vertical coordinate from `p[2]`). `vertical lengthscale > 0` and `soar decay` (for SOAR) are validated in constructors. `test/ufo/ObsLocalization.h` drives the scalar form via `point pair tests` (`p1`, `p2`, `reference value`, `tolerance`).
-
-`Obs3DLocalization` keys: `horizontal lengthscale`, `vertical lengthscale` (both > 0), `ioda vertical coordinate group` (default `MetaData`), `ioda vertical coordinate`, `apply log transformation`, `search method` (default kd-tree), optional `max nobs` (keeps closest). Needs a `Halo` or `InefficientDistribution` with horizontal lengthscale no larger than the halo.
+See [ensemble-da.md](ensemble-da.md#observation-localization).
 
 ### Supporting Components
 

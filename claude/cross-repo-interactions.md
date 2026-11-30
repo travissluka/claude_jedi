@@ -111,16 +111,19 @@ Auxiliary state for model bias/parameters; minimal stubs in most repos. ModelAux
 
 ## How GetValues Bridges Model to Observations
 
-`oops::GetValues<MODEL, OBS>` (`oops/src/oops/base/GetValues.h`) is the critical bridge:
+`oops::GetValues<MODEL, OBS>` (`oops/src/oops/base/GetValues.h`) is the critical bridge. `Observer::initialize` creates one per obs space (unless GeoVaLs are read from file) for all required variables; `oops::Locations<OBS>` wraps one `ufo::SampledLocations` per sampling method and GetValues loops over them internally.
 
-1. Takes `Geometry<MODEL>` + `oops::Locations<OBS>` (obs locations from UFO)
-2. Creates `LocalInterpolator<MODEL>` instances per MPI task per sampling method (`oops::Locations<OBS>` wraps one `ufo::SampledLocations` per sampling method; GetValues loops over them internally)
-3. During time-stepping, calls `process(State)` → interpolates model fields to obs locations
-4. Exchanges interpolated data across MPI ranks via `allToAll()`
-5. Populates `GeoVaLs<OBS>` (UFO's container for model data at obs locations)
-6. `ufo::ObsOperator::simulateObs(GeoVaLs)` then computes H(x)
+**Constructor (target exchange):**
+1. `LocalInterpolator<MODEL>::makeTargetPartitioner(geom)` (generic interpolators: `oops::SourceProximityPartitioner` from `GeometryData`); `partitioner.interpolatingTask(lat, lon)` picks the geometry rank that interpolates each obs location.
+2. Per sampling method, obs coordinates (lat, lon, serialized time) are packed per destination task; `recvLayout_` (`ObsBufferDescriptor`, counts per interpolating task per sampling method) is built, and the constructor throws `eckit::UserError` if any per-task buffer would exceed `INT_MAX` doubles.
+3. `comm_.allToAll(coords_mt, coords_ot)` sends coordinates to the interpolating tasks ("mt": grouped by interpolating task; "ot": grouped by obs-owning task).
+4. Each rank concatenates received targets from all obs-owning tasks, in ascending task order, into one list per sampling method (`sendLayout_` records the counts) and builds one `LocalInterpolator<MODEL>` per sampling method over them.
 
-Inside GetValues, MPI buffer sizing/layout is `oops::ObsBufferDescriptor` and time-interpolation weighting is `oops::TimeInterpolationAccumulator`; both are MODEL/OBS-independent and unit-tested in `src/test/base/GetValuesUtils.h`, so edit and test them there.
+**Time stepping:** `process(State)` / `processTL(Increment)` call `LocalInterpolator::apply` with a time mask each model step; `oops::TimeInterpolationAccumulator` owns the time-weighting rule and the placement of weighted values into the unified per-sampling-method buffer. `apply` must leave masked-out entries untouched (see LocalInterpolator above).
+
+**Return exchange:** `finalize()` packs the unified buffers into per-task buffers with `splitByTask` (`base/ObsRedistributor.{h,cc}`; `joinTasks` is its inverse, used on the adjoint path), then posts non-blocking `iSend`/`iReceive` per task (not `allToAll`); `fillGeoVaLs(GeoVaLs)` completes them with `waitAny` and fills `GeoVaLs<OBS>` on the obs-owning rank. `ufo::ObsOperator::simulateObs(GeoVaLs, ...)` then computes H(x).
+
+`ObsBufferDescriptor` (buffer sizing/layout) and `TimeInterpolationAccumulator` are MODEL/OBS-independent and unit-tested in `src/test/base/GetValuesUtils.h`, so edit and test them there.
 
 ## How SABER Provides Error Covariance to Any Model
 
@@ -181,24 +184,7 @@ SABER also uses VADER internally via `VaderBlock` (in `saber/src/saber/vader/`) 
 
 ## Factory Instantiation Wiring
 
-Every model executable must register factories from multiple repos. The pattern is identical across all model interfaces:
-
-```cpp
-// In fv3jediVar.cc (or mpasVariational.cc, etc.)
-saber::instantiateCovarFactory<MODEL::Traits>();    // SABER blocks + oops base covariances
-saber::instantiateLocalizationFactory<MODEL::Traits>(); // SABER localization
-ufo::instantiateObsFilterFactory();                  // ~80+ UFO QC filters
-ufo::instantiateObsLocFactory<MODEL::GeometryIterator>(); // UFO obs localization
-
-oops::Variational<MODEL::Traits, ufo::ObsTraits> app;
-run.execute(app);
-```
-
-The `instantiate*Factory` calls register static `Maker` objects that link YAML config names to concrete classes. This is why model mains are typically ~10 lines: all the work is in factory registration.
-
-`saber::instantiateCovarFactory<MODEL>` chains `oops::instantiateCovarFactory<MODEL>()` (`ensemble`, `hybrid`, model-default covariances), registers `"SABER"` → `saber::ErrorCovariance<MODEL>`, then SABER localization and block-chain factories (full chain in `factory-pattern.md`).
-
-**`oops::instantiateNormFactory<MODEL>`** (called by `Variational` and `ControlPert` ctors) registers `Scalar` (`NormScalar`), then calls `MODEL::registerNorms()`. Model norms register `NormFactory<MODEL>` makers (ctor args `(Variables, Configuration, State)`) for `interface::Norm<MODEL,IMPL>`; used by `CostJcDFI` via its `norm:` sub-config.
+See [factory-pattern.md](factory-pattern.md#executable-registration). Each model main calls the `instantiate*Factory` functions for the repos it uses (SABER covariance/localization, UFO filters, obs localization) before constructing the oops application, which is why model mains are ~10 lines.
 
 ## ATLAS as the Common Data Layer
 
@@ -214,32 +200,7 @@ The ATLAS FieldSet is the "lingua franca" that lets SABER and VADER work with an
 
 ## Data Flow: Complete 3DVar Cycle
 
-```
-YAML config
-  │
-  ├─ geometry section ──────────────→ MODEL::Geometry (grid, MPI layout)
-  ├─ background section ────────────→ MODEL::State (read from file)
-  ├─ background error section ──────→ saber::ErrorCovariance<MODEL> (B matrix)
-  │                                    └─ BlockChainBase (BUMP/spectral/etc.)
-  ├─ observations section ──────────→ ioda::ObsSpace[] (read obs files)
-  │                                  → ufo::ObsOperator[] (H(x) operators)
-  │                                  → ufo::ObsFilters[] (QC chains)
-  │                                  → ufo::ObsBias (bias correction)
-  └─ minimizer section ────────────→ oops::Minimizer (PCG, DRPCG, etc.)
-
-Execution:
-1. CostFunction<MODEL, OBS> created from config
-2. GetValues<MODEL, OBS> interpolates background to obs locations
-3. ObsOperator computes H(x_b) → departure d = y - H(x_b)
-4. Minimizer iterates:
-   a. B * dx (SABER: State → FieldSet → block chain → FieldSet → Increment)
-   b. H * dx (GetValues: Increment → interpolate → GeoVaLs → ObsOperator TL)
-   c. H^T * dy (adjoint of above)
-   d. R^{-1} * dy (observation error)
-5. Analysis: x_a = x_b + dx
-6. VariableChange (VADER + model-specific) if needed
-7. Write output
-```
+See [observation-data-flow.md](observation-data-flow.md#3dvar-cycle-end-to-end).
 
 ## Impact Map: What Changes Where
 

@@ -11,15 +11,18 @@ Every per-repo and cross-cutting doc also has its own `> **Covers:** ...` line a
 | 3D-Var, 3D-FGAT, 4D-Var, 4D-Ens-Var, weak 4D-Var math/YAML/TLM needs | `oops.md` (#cost-functions-5-total) |
 | Jb / Jo / Jc terms, `CostJcDFI` `norm:` config | `oops.md` (#cost-functions-5-total) |
 | Minimizers (PCG/FGMRES/DRPCG/RPCG/RPLanczos/SaddlePoint/...) | `oops.md` (#minimizers-17-total) |
-| LETKF / GETKF (deterministic & stochastic), local volume solver | `oops.md` (#local-ensemble-solvers-5-total) |
-| EAKF, SequentialEnsembleSolver (serial scalar-obs update) | `oops.md` (#local-ensemble-solvers-5-total), `ufo.md` (#localization-srcufoobslocalization) |
-| RTPP / RTPS / multiplicative inflation | `oops.md` (#ensemble-inflation-options) |
-| Nerger regulation for LETKF obs loc | `oops.md` (#local-ensemble-solvers-5-total) |
-| Cross-validation (subensembles) | `oops.md` (#cross-validation-localensembleda) |
+| LocalEnsembleDA flow and driver options (`read HX from disk`, `update obs config with geometry info`, obs `redistribution`) | `ensemble-da.md` (#localensembleda-flow-localensembledaexecute) |
+| Ensemble observers (Nonlinear/Linear, `use linear observer`, GETKF modulated H(x)) | `ensemble-da.md` (#ensemble-observers-oopssrcoopsbase) |
+| EnsembleApplication, EnsMeanAndVariance, EnsRecenter | `ensemble-da.md` (#applications) |
+| LETKF / GETKF (deterministic & stochastic), grid-point loop, Nerger regulation | `ensemble-da.md` (#letkf--getkf-grid-point-loop), `oops.md` (#local-ensemble-solvers-5-total) |
+| EAKF, SequentialEnsembleSolver (serial scalar-obs update) | `ensemble-da.md` (#sequential-solvers-eakf) |
+| RTPP / RTPS / multiplicative inflation | `ensemble-da.md` (#inflation) |
+| Cross-validation (subensembles, `SubensembleSplitter`), DFS diagnostic (`DFSCalculator`) | `ensemble-da.md` (#letkf--getkf-grid-point-loop) |
+| Ensemble MPI layout: StateSet/IncrementSet over `commEns`, inline ensemble forecasts + transpose | `ensemble-da.md` (#mpi-layout) |
 | Outer/inner-loop structure of Variational | `oops.md` (#cost-functions-5-total) |
+| 3DVar cycle end to end (Variational, CostJo, GetValues, minimizer) | `observation-data-flow.md` (#3dvar-cycle-end-to-end) |
 | Variational `output:` (IncrementWriter / StateWriter, native vs structured `grid type`) | `oops.md` (#cost-functions-5-total) |
-| LocalEnsembleDA `use linear observer`, ensemble observers, obs `redistribution` | `oops.md` (#localensembleda-driver-options) |
-| Norm / NormFactory, `MODEL::registerNorms()` | `cross-repo-interactions.md` (#factory-instantiation-wiring), `oops.md` |
+| Norm / NormFactory, `MODEL::registerNorms()` | `factory-pattern.md` (#executable-registration), `cross-repo-interactions.md` (#the-two-template-parameters), `oops.md` |
 
 ## Observations (H(x), filters, R)
 
@@ -32,9 +35,9 @@ Every per-repo and cross-cutting doc also has its own `> **Covers:** ...` line a
 | ObsFunctions, ObsFilterData | `ufo-filter-lifecycle.md`, `ufo.md` |
 | ObsOperator, LinearObsOperator, composite operator | `ufo.md` (#operators-srcufooperators) |
 | CRTM `ShareCoefficients`, RTTOV (RTTOVCPP) | `ufo.md` (#operators-srcufooperators), `cross-repo-interactions.md` (#crtm-integration) |
-| Near-surface (10 m) wind GeoVaLs | `ufo.md`, `vader.md` |
+| Near-surface (10 m) wind GeoVaLs | `variable-naming.md` (#worked-example-near-surface-wind), `ufo.md`, `vader.md` |
 | ObsError types (Diagonal, WithinGroupCov, CrossVarCov, DiagonalInvGamma, Diffusion) | `ufo.md` (#observation-error-srcufoerrors) |
-| ObsLocalization (box car, GC99, SOAR, vertical, Obs3DLocalization, Rossby) | `ufo.md` (#localization-srcufoobslocalization), `soca.md` (Rossby) |
+| ObsLocalization (box car, GC99, SOAR, vertical, Obs3DLocalization, Rossby) | `ensemble-da.md` (#observation-localization), `soca.md` (Rossby) |
 | EffectiveError / EffectiveQC output variables | `observation-data-flow.md` |
 | ObsBias / VarBC predictors, VarBC cold start, `LapseRateHelper` | `ufo.md` (#bias-correction-srcufopredictors) |
 | SuperOb filter + superob algorithms (mean/circular mean/count/max/range/radar) | `ufo.md` (#filters-srcufofilters) |
@@ -43,7 +46,9 @@ Every per-repo and cross-cutting doc also has its own `> **Covers:** ...` line a
 | ioda::ObsSpace, ObsVector, ObsDataVector, `removeGroups` | `ioda.md` (#two-layer-library-design) |
 | OSDF container (frames, slice columns, ContainerFacade, schema check, reader, writer) | `ioda.md` (#osdf-containers) |
 | I/O pool modes, `write multiple files` | `ioda.md` (#io-pool-modes), `ioda.md` (#osdf-containers) |
-| ObsSpace distributions (RoundRobin / Halo / Inefficient) | `ioda.md`, `mpi-patterns.md` (#ioda-distributions) |
+| ObsSpace distributions (RoundRobin / Halo / Atlas / Inefficient) | `ioda.md` (#obs-distributions) |
+| Obs-side IODA names and groups, `ObsSpace.yaml` validation | `variable-naming.md` (#observation-names), `ioda.md` (#data-layout-and-group-conventions) |
+| `ufo::VariableNameMap` obs-to-GeoVaL name mapping (`observation alias file`, `variable maps`) | `variable-naming.md` (#obs-to-geoval-name-mapping-ufo) |
 | dot_product with missing values (DistributionUtils) | `observation-data-flow.md` (#missing-value-aware-operations), `ioda.md` |
 
 ## Background error covariance (B, R, localization)
@@ -65,7 +70,7 @@ Every per-repo and cross-cutting doc also has its own `> **Covers:** ...` line a
 | Hybrid B run in parallel (sub-communicators) | `mpi-patterns.md` (#hybrid-parallel-components) |
 | Coupled B matrix (block-diagonal) | `coupling.md`, `saber.md` |
 
-## Variable transforms
+## Variable names & transforms
 
 | Topic | File |
 |-------|------|
@@ -75,14 +80,17 @@ Every per-repo and cross-cutting doc also has its own `> **Covers:** ...` line a
 | Met Office SVP lookup tables (`src/mo/`) | `vader.md` |
 | GSW ocean conversions | `vader.md` |
 | VaderBlock (SABER integration) | `saber.md`, `vader.md` |
-| Model-side VariableChange / LinearVariableChange | `cross-repo-interactions.md` |
+| Model-side VariableChange / LinearVariableChange | `cross-repo-interactions.md` (#variablechange--linearvariablechange) |
+| GeoVaL / model variable naming (snake_case, `_at_surface`, `_at_10m`, `wrt_moist_air`), where names are defined | `variable-naming.md` (#model--geoval-names), `variable-naming.md` (#where-the-model-side-names-are-defined) |
+| Units conventions (SI, kg/kg, RH ratio), `model units coeff` | `variable-naming.md` (#units) |
+| Variable rename checklist (ufo, vader, model interfaces, saber, data repos, jedi-docs) | `variable-naming.md` (#where-a-variable-rename-must-land) |
 
 ## Model interfaces (MODEL traits)
 
 | Topic | File |
 |-------|------|
 | Full MODEL contract (Geometry/State/Increment/Model/...) | `cross-repo-interactions.md` (#what-model-must-implement) |
-| EnKF State/Increment methods (`allReduceInPlace`, `schur_quotient_with`, `addFields` / `removeFields`) | `cross-repo-interactions.md` (#state), `cross-repo-interactions.md` (#increment) |
+| EnKF State/Increment methods (`allReduceInPlace`, `schur_quotient_with`, `addFields` / `removeFields`) | `ensemble-da.md` (#model-side-contract), `cross-repo-interactions.md` (#state), `cross-repo-interactions.md` (#increment) |
 | LocalInterpolator contract, makeTargetPartitioner | `cross-repo-interactions.md`, `observation-data-flow.md` |
 | toFieldSet / fromFieldSet halo rules | `atlas-fieldset-guide.md`, `cross-repo-interactions.md` |
 | GeometryIterator (gridpoint iteration for LETKF) | `cross-repo-interactions.md` |
@@ -100,11 +108,11 @@ Every per-repo and cross-cutting doc also has its own `> **Covers:** ...` line a
 |-------|------|
 | ATLAS FieldSet, FunctionSpace, oops::FieldSet3D/4D, FieldSets | `atlas-fieldset-guide.md`, `oops.md` |
 | GeometryData; ProximitySearch / MeshTriangulation / SourceProximityPartitioner / InterpolationCache (shared kd-tree + triangulation registries) | `oops.md` (#key-base-classes), `atlas-fieldset-guide.md` |
-| Factory + Maker registration, instantiate*Factory.h | `factory-pattern.md` |
+| Factory + Maker registration, instantiate*Factory.h, model-main wiring | `factory-pattern.md` (#instantiatefactory-pattern), `factory-pattern.md` (#executable-registration) |
 | Parameters / RequiredParameter / OptionalParameter / PolymorphicParameter | `parameters-system.md` |
-| MPI: commTime, commEns, IncrementSet/StateSet, patchObs | `mpi-patterns.md` |
-| GetValues<MODEL,OBS> bridge, ObsBufferDescriptor, TimeInterpolationAccumulator | `cross-repo-interactions.md` (#how-getvalues-bridges-model-to-observations), `mpi-patterns.md` (#getvalues-mpi-exchange) |
-| ObsRedistributor (per-sampling-method ↔ per-task buffers) | `oops.md` (#cross-repo-interfaces) |
+| MPI: commTime, commEns, IncrementSet/StateSet, patchObs | `ensemble-da.md` (#mpi-layout), `mpi-patterns.md` |
+| GetValues<MODEL,OBS> bridge, ObsBufferDescriptor, TimeInterpolationAccumulator | `cross-repo-interactions.md` (#how-getvalues-bridges-model-to-observations) |
+| ObsRedistributor (per-sampling-method ↔ per-task buffers) | `cross-repo-interactions.md` (#how-getvalues-bridges-model-to-observations) |
 | C++/Fortran interop patterns (ISO_C_BINDING / opaque handle / ATLAS bridge) | `cross-repo-interactions.md` (#cfortran-interop-patterns-shared-across-repos) |
 | Impact map (what changes where) | `cross-repo-interactions.md` (#impact-map-what-changes-where) |
 | oops::Variables, VariableMetaData, vertical stagger | `oops.md` |
@@ -116,7 +124,7 @@ Every per-repo and cross-cutting doc also has its own `> **Covers:** ...` line a
 | ecbuild_add_test, MPI/OMP matrices, tier system | `testing-patterns.md` |
 | Adjoint tests (dot-product), dirac, randomization | `testing-patterns.md`, `saber.md` |
 | Reference outputs (testref / testoutput) | `testing-patterns.md` (#reference-output-comparison) |
-| Runtime env vars affecting tests, `VALIDATE_PARAMETERS` | `testing-patterns.md`, `build-and-test.md` (#ctest-env-var-gotchas) |
+| Runtime env vars affecting tests, `VALIDATE_PARAMETERS` | `build-and-test.md` (#ctest-env-var-gotchas), `testing-patterns.md` (#runtime-environment-variables-affecting-tests) |
 | Per-repo build flags & unique deps | `build-and-test.md` |
 | Build dependency DAG (find_package + link-time deps), parallel-build levels | `build-and-test.md` (#build-dependency-dag) |
 | `BRANCH develop UPDATE` force-reset, per-repo rebuild scope | `build-and-test.md` (#bundle-quirks) |
@@ -127,7 +135,7 @@ Every per-repo and cross-cutting doc also has its own `> **Covers:** ...` line a
 
 | Topic | File |
 |-------|------|
-| IODA data conventions (variable names, units, groups) | `jedi-docs.md` (→ `bundle/jedi-docs/docs/inside/conventions/`) |
+| IODA data conventions (variable names, units, groups) | `variable-naming.md` (#observation-names), `jedi-docs.md` (→ `bundle/jedi-docs/docs/inside/conventions/`) |
 | JEDI git flow / PR process | `jedi-docs.md` |
 | spack-stack / JEDI version compatibility | `jedi-docs.md` |
 | YAML config reference with annotated examples | `jedi-docs.md` |

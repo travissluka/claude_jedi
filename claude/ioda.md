@@ -43,11 +43,28 @@ Reader/Writer factory pattern: `ReaderBase`/`WriterBase` with `ReaderFactory`/`W
 - `ioda::ObsIterator`: forward iterator over obs locations; dereferences to `eckit::geometry::Point3(lon, lat, z)`. `z` is `0` unless the obs space's `iterator vertical coordinate` YAML key names a `MetaData/<var>`, which enables 3D (vertical) localization for the sequential EnKF/EAKF solver via `GeometryIterator`. `ObsSpace::verticalCoordinate()` returns the configured name as `boost::optional<std::string>`. Aliased as `IodaTrait::GeometryIterator`. Copy-constructible but **not** copy-assignable (`operator=` deleted because of a reference member): rebind by copy-construction.
 - `ioda::ObsVector`: observation vector for DA algorithms
 - `ioda::ObsDataVector<T>`: templated obs data container
-- `ioda::Distribution` (`src/distribution/`): MPI distribution strategies, factory keys `RoundRobin`, `Halo`, `Atlas`, `InefficientDistribution`, `Identity`, `SelectedRanks`. Whether `obsgrouping` applies is the `DistributionParametersBase::applyObsGrouping()` virtual (default `true`); Halo returns `false` unless `enable obs grouping for halo: true`.
+- `ioda::Distribution` (`src/distribution/`): MPI distribution strategies; see [Obs distributions](#obs-distributions).
 - `src/ioPool/` (reader/writer pool factories) and `src/obsIoPool/ObsIoPool`: parallel I/O pool management; decouples MPI ranks from I/O tasks
 - `src/containers/`: OSDF containers (see below)
 - `src/reader/`: obs reading pipeline: load, filter, distribute
 - `src/writer/`: obs writing pipeline: collect, save
+
+### Obs distributions
+
+`ioda::Distribution` subclasses (`src/distribution/`) assign each obs **record** (all locations sharing an `obsgrouping` key, else one location) to MPI ranks. Selected by `obs space.distribution.name` (`DistributionFactory`, registered with `DistributionMaker`); default `RoundRobin`.
+
+| Factory key | Class | Assignment | Overlap | Use |
+|---|---|---|---|---|
+| `RoundRobin` | `RoundRobin` | `record % nranks == rank` | No | Default |
+| `Halo` | `Halo` | every rank whose `center` lies within `radius` + `halo size` (m) of the record's first location | Yes | Local ensemble DA (`LocalEnsembleDA` injects the patch `center`/`radius`) |
+| `Atlas` | `AtlasDistribution` | rank owning the Atlas mesh partition containing the record's first location (`grid:` sub-config) | No | Match an Atlas model decomposition |
+| `InefficientDistribution` | `InefficientDistribution` | every rank holds every obs | Full | Testing, small problems |
+| `Identity` | `IdentityDistribution` | whatever the parallel reader produced | No | Parallel input readers |
+| `SelectedRanks` | `SelectedRanks` | only the listed `ranks:` receive data | No | Restrict obs to a subset of ranks |
+
+- **Obs grouping:** whether `obsgrouping` applies is the `DistributionParametersBase::applyObsGrouping()` virtual (default `true`); Halo returns `false` (each location is its own record) unless `enable obs grouping for halo: true`.
+- **Patch ownership:** `patchObs(std::vector<bool> &)` marks the obs a rank exclusively owns (for Halo, set in `computePatchLocs()` once all records are assigned). Accumulators, `dot_product`, and `nobs()` reductions count only patch obs, so overlapping distributions do not double-count.
+- **Redistribution:** `ObsSpace::redistribute(config)` re-decomposes an existing obs space using a `redistribution:` sub-config.
 
 ### Data Layout and Group Conventions
 
@@ -145,7 +162,7 @@ OSDF (Observation Space Data Format, `namespace osdf`, `src/containers/`) is the
 
 Tests require the `ioda-data` repo checked out alongside the bundle, or test data downloaded from a tarball. In the bundle build, test data is at:
 ```
-/home/tsluka/work/jedi/build/ioda/test/Data/testinput_tier_1/
+<build>/ioda/test/Data/testinput_tier_1/
 ```
 
 The `IODA_TESTFILES` environment variable can point to a local test data directory to avoid downloading.

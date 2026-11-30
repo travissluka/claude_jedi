@@ -116,15 +116,21 @@ template <typename MODEL> void instantiateCovarFactory() {
 
 ### Executable Registration
 
-Executables trigger the chain before building the application (`fv3-jedi/src/mains/fv3jediVar.cc`):
+Every model executable triggers the chains for the repos it uses before building the application, so model mains are ~10 lines (`fv3-jedi/src/mains/fv3jediVar.cc`):
 
 ```cpp
 oops::Run run(argc, argv);
-saber::instantiateCovarFactory<fv3jedi::Traits>();
-ufo::instantiateObsFilterFactory();
+saber::instantiateCovarFactory<fv3jedi::Traits>();  // oops ensemble/hybrid/model covariances + SABER
+ufo::instantiateObsFilterFactory();                 // UFO QC filters
 oops::Variational<fv3jedi::Traits, ufo::ObsTraits> var;
 return run.execute(var);
 ```
+
+Other calls seen in mains:
+- `saber::instantiateLocalizationFactory<MODEL>()` (e.g. `mpasVariational.cc`); also reached through `saber::instantiateCovarFactory`.
+- Obs localization for local ensemble DA: `ufo::instantiateObsLocFactory<MODEL::GeometryIterator>()`, often wrapped by a model function that adds its own makers (`fv3jedi::instantiateObsLocFactory()` in `fv3jediLETKF.cc` adds `"Vertical Brasnett"`).
+
+Some factories are populated by the oops application itself rather than the main: `oops::instantiateNormFactory<MODEL>` (`oops/generic/instantiateNormFactory.h`, called from the `Variational` and `ControlPert` ctors) registers `"Scalar"` (`NormScalar`), then calls `MODEL::registerNorms()`. Model norms register `NormFactory<MODEL>` makers (ctor args `(Variables, Configuration, State)`) for `interface::Norm<MODEL, IMPL>`; `CostJcDFI` uses them via its `norm:` sub-config.
 
 ## Factories Across Repos
 
@@ -150,7 +156,7 @@ return run.execute(var);
 | Factory | Registered Types | YAML Key |
 |---------|-----------------|----------|
 | `ObsOperatorFactory` | `"CRTM"`, `"Identity"`, `"Composite"`, `"VertInterp"`, etc. | `name:` |
-| `FilterFactory` | `"Background Check"`, `"Bounds Check"`, `"Domain Check"`, etc. (100+) | `filter:` |
+| `FilterFactory` | `"Background Check"`, `"Bounds Check"`, `"Domain Check"`, etc. (~70) | `filter:` |
 | `ObsLocalizationFactory<ITERATOR>` | `"Horizontal Gaspari-Cohn"`, `"Horizontal SOAR"`, `"Horizontal Box car"`, `"Vertical localization"`, `"3D Gaspari-Cohn"`; `"Rossby"` (soca) | `localization method:` |
 
 ### Model repos
@@ -208,7 +214,7 @@ A SABER Localization
 | `oops/generic/LocalizationBase.h` | Localization factory |
 | `ufo/ObsOperatorBase.h` | Obs operator factory |
 | `ufo/ObsFilterBase.h` | Filter factory |
-| `ufo/instantiateObsFilterFactory.h` | 100+ filter registrations |
+| `ufo/instantiateObsFilterFactory.h` | ~70 filter registrations |
 | `ufo/instantiateObsLocFactory.h` | Obs localization registrations |
 | `saber/blocks/OuterBlockBase.h` | SABER outer block factory |
 | `saber/blocks/CentralBlockBase.h` | SABER central block factory |

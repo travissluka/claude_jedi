@@ -18,16 +18,7 @@ Each rank belongs to both communicators. Within each communicator, ranks share t
 
 ### Rank Assignment
 
-```cpp
-localtimes_   = ntimes   / commTime.size();
-localmembers_ = nmembers / commEns.size();
-
-// Member indices for this rank:
-for jm in 0..localmembers_-1:
-  mymembers_[jm] = commEns.rank() * localmembers_ + jm
-```
-
-**Constraint**: both dimensions must divide evenly (`nmembers % commEns.size() == 0`, `ntimes % commTime.size() == 0`); the `DataSetBase` constructor rejects anything else.
+See [ensemble-da.md](ensemble-da.md#mpi-layout).
 
 ## IncrementSet / StateSet
 
@@ -40,23 +31,7 @@ dataset_[im * localtimes_ + it]   // Memory layout
 
 ### Common Operations
 
-**Ensemble mean**: local accumulation + allReduce across `commEns`:
-```cpp
-for each local time jt:
-  for each local member jm:
-    mean[jt] += (*this)(jt, jm)
-  allReduceInPlace(commEns, mean[jt].fieldSet())
-  mean[jt] *= 1.0 / nmembers
-```
-
-**Dot product**: local sum + sequential reductions:
-```cpp
-double zz = 0.0;
-for jj in 0..size()-1:
-  zz += dot_product((*this)[jj], other[jj])
-commTime.allReduceInPlace(zz, SUM)   // Sum across time ranks
-commEns.allReduceInPlace(zz, SUM)    // Sum across ensemble ranks
-```
+Ensemble mean, variance, and dot-product reductions over `commEns`/`commTime`: see [ensemble-da.md](ensemble-da.md#mpi-layout).
 
 **Time boundary exchange**: point-to-point nearest-neighbor:
 ```cpp
@@ -68,76 +43,21 @@ receive(data[0], from=rank-1)
 
 ### Transpose
 
-Converts from "one member per rank, full geometry" to "all members per rank, partial geometry":
-
-```cpp
-StateSet local = ens.transpose(globalComm, DAgeometry, ensNum);
-// Input:  local_ens_size=1 on full geometry
-// Output: all members on 1/N fraction of DAgeometry
-```
-
-Used by LocalEnsembleDA to collect all ensemble members locally for per-gridpoint updates.
+See [ensemble-da.md](ensemble-da.md#mpi-layout).
 
 ## Observation Distribution
 
 ### IODA Distributions
 
-Observations are distributed across ranks via `Distribution` classes (registered with `DistributionMaker` in `ioda/src/distribution/`):
-
-| Distribution | Pattern | Overlap | Use Case |
-|--------------|---------|---------|----------|
-| `RoundRobin` | `obs % nranks` | No | Default, simple |
-| `Halo` | All within radius | Yes | Local DA methods |
-| `Atlas` | ATLAS mesh cells | No | ATLAS-based geometry |
-| `InefficientDistribution` | Every rank holds all obs | Full | Small problems, testing |
-| `Identity` | Whatever the parallel reader produced | No | Parallel input readers |
-
-### Patch Ownership (Preventing Double-Counting)
-
-For overlapping distributions (Halo), `patchObs()` marks exclusive ownership:
-
-```cpp
-void patchObs(std::vector<bool> & isPatchObs) const;
-// isPatchObs[i] = true  → this rank owns obs i (counted in reductions)
-// isPatchObs[i] = false → obs i is a halo copy (excluded from reductions)
-```
-
-Accumulators and dot products automatically use patch ownership to prevent double-counting.
+See [ioda.md](ioda.md#obs-distributions). Overlapping distributions (Halo) rely on `patchObs()` ownership so obs-space reductions use the obs comm without double-counting.
 
 ## GetValues MPI Exchange
 
-The critical model-to-observation bridge uses `allToAll`:
-
-```
-1. Each rank determines which geometry rank interpolates each observation:
-   partitioner = LocalInterpolator::makeTargetPartitioner(geom)
-   task = partitioner.interpolatingTask(obs_lat, obs_lon)
-
-2. Group observations by destination rank
-
-3. comm_.allToAll(my_obs_by_task, received_obs_by_task)
-   - Each rank sends its obs to the correct geometry rank
-   - Each rank receives obs that fall in its geometry patch
-
-4. Create LocalInterpolator for received observations
-```
-
-After this exchange, each rank interpolates model fields at the obs locations in its domain.
+See [cross-repo-interactions.md](cross-repo-interactions.md#how-getvalues-bridges-model-to-observations). Obs coordinates go to interpolating ranks via `allToAll` on the geometry comm; interpolated values return via non-blocking point-to-point.
 
 ## LocalEnsembleDA Workflow
 
-```
-1. Read ensemble members (distributed across commEns)
-2. Compute ensemble mean (allReduce over commEns)
-3. Compute perturbations: bkg_pert = members - mean
-4. For each gridpoint (via GeometryIterator):
-     - getLocal(): extract local column from each member
-     - Run solver (LETKF/GETKF): update perturbations
-     - setLocal(): write back updated column
-5. Compute analysis: mean + ana_pert
-```
-
-Gridpoints are spatially distributed via the geometry communicator. Each rank processes only its own gridpoints.
+See [ensemble-da.md](ensemble-da.md#mpi-layout).
 
 ## SABER and MPI
 

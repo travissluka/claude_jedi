@@ -58,9 +58,9 @@ Build is a DAG, not a chain — model-interface repos (fv3-jedi, soca, mpas-jedi
 | File | Purpose |
 |------|---------|
 | **Per-repo** | |
-| `oops.md` | source layout, FieldSet3D/IncrementSet/GeometryData, 17 minimizers, 5 cost functions, 5 local ensemble solvers (LETKF/GETKF Det/GETKF Stoch/SequentialEnsembleSolver/EAKF), generic `Diffusion` |
-| `ioda.md` | two-layer engine design, storage backends, OSDF containers |
-| `ufo.md` | operators (incl. composite), filters, ~100 obsfunctions, ~32 variable transforms, 5 R-matrix types, obs localization |
+| `oops.md` | source layout, FieldSet3D/IncrementSet/GeometryData, 17 minimizers, 5 cost functions, local ensemble solver summary, Norm factory, generic `Diffusion` |
+| `ioda.md` | two-layer engine design, storage backends, OSDF containers, obs distributions |
+| `ufo.md` | operators (incl. composite), filters, ObsFunctions, ~30 variable transforms, 5 R-matrix types, bias correction |
 | `saber.md` | block/chain architecture, multiply order, QUENCH testbed, all block YAML names, BUMP, calibration, ErrorCovarianceToolbox |
 | `vader.md` | recipe/cookbook pattern, planning algorithm, adding recipes |
 | `fv3-jedi.md` | FV3/GEOS/GFS/UFS interface, cubed-sphere geometry, I/O backends, TLM |
@@ -71,13 +71,15 @@ Build is a DAG, not a chain — model-interface repos (fv3-jedi, soca, mpas-jedi
 | `jedi-docs.md` | pointer to external Sphinx docs (IODA conventions, git flow, YAML reference, JEDI-EDU) |
 | **Cross-cutting** | |
 | `cross-repo-interactions.md` | template contracts (full MODEL method tables), GetValues bridge, factory wiring, ATLAS layer, impact map |
-| `observation-data-flow.md` | end-to-end: IODA file → ObsSpace → GetValues → H(x) → QC → Jo |
+| `observation-data-flow.md` | end-to-end: IODA file → ObsSpace → GetValues → H(x) → QC → Jo, 3DVar cycle |
+| `ensemble-da.md` | LocalEnsembleDA flow, ensemble observers, LETKF/GETKF/EAKF solvers, EnKF model-side methods, ensemble MPI layout, obs localization, inflation |
+| `variable-naming.md` | model/GeoVaL and IODA naming conventions, units, ufo obs-to-GeoVaL mapping, where a variable rename must land |
 | `parameters-system.md` | type-safe YAML config (Parameter/Required/Optional/Polymorphic) |
 | `atlas-fieldset-guide.md` | FieldSet as shared data layer, toFieldSet/fromFieldSet, metadata |
 | `factory-pattern.md` | `*Maker` registration, `instantiate*Factory` chaining |
 | `testing-patterns.md` | `ecbuild_add_test`, reference outputs, tier system, adjoint tests |
 | `ufo-filter-lifecycle.md` | filter stages (PRE/PRIOR/POST), where clause, actions, ObsFunctions |
-| `mpi-patterns.md` | commTime/commEns splitting, ensemble distribution, GetValues allToAll |
+| `mpi-patterns.md` | commTime/commEns splitting, MPI idioms (ensemble detail in `ensemble-da.md`, GetValues in `cross-repo-interactions.md`) |
 | `build-and-test.md` | per-repo unique build flags, optional deps, test-naming quirks, bundle quirks (`BRANCH develop UPDATE` force-reset, per-repo rebuild scope), ctest env-var gotchas (`VALIDATE_PARAMETERS`), squash-merge ancestry pitfalls |
 | `maintainers.md` | per-repo GitHub handles for ping/escalation on stalled PRs (sourced from `JCSDA-internal/github-admin` terraform) |
 | `pr-conventions.md` | **READ FIRST when authoring any PR.** Template structure (section headings + literal checklist), authoring workflow (gather context → draft → user review → open → assign reviewers after CI green), Dependencies section format, `build-group=` / `run-ci-on-draft=` annotation syntax, CI re-trigger, squash-merge ancestry implications, tracking-issue-lives-in-closing-repo, Resolves/bullet conventions, common mistakes |

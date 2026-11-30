@@ -39,7 +39,7 @@ Key config: `akbk` file path, `layout` (MPI decomposition), `io_layout`, `field 
 ### State / Increment (`State/`, `Increment/`)
 Hold variables at a datetime via ATLAS FieldSet. State supports `read()`, `write()`, `analytic_init()` (DCMIP test cases). Increment provides linear algebra (`axpy`, `dot_product_with`, `schur_product_with`, `dirac`), serialization for MPI, and `getLocal`/`setLocal` for localization.
 
-oops EnKF interface: State has `addFields`, `removeFields`, `allReduceInPlace(const eckit::mpi::Comm&)`; Increment has `allReduceInPlace` and `schur_quotient_with(const Increment&)`. There is no `State(Variables, State)` ctor.
+EnKF State/Increment methods (`addFields`, `removeFields`, `allReduceInPlace`, `schur_quotient_with`): see [cross-repo-interactions.md](cross-repo-interactions.md#state) and [ensemble-da.md](ensemble-da.md#model-side-contract). Implemented directly on State and Increment.
 
 With vertical remapping on, `State::changeResolution()` runs `VertRemap` after horizontal interpolation; it asserts `surface_geopotential_height` is present in the target geometry's fields.
 

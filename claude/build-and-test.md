@@ -131,11 +131,24 @@ Whenever a code change matters at runtime (added an `oops::Log::info()`, changed
 
 ## ctest env-var gotchas
 
+### `VALIDATE_PARAMETERS` mechanism and CI
+
+`VALIDATE_PARAMETERS` turns on JSON-schema validation of every `oops::Parameters` deserialization (`validateAndDeserialize()`), surfacing unknown keys, missing required keys, and type mismatches that are otherwise tolerated. It is read once in `LibOOPS::initialise()` (`oops/util/LibOOPS.cc`, any nonzero value enables it) and consulted in `Parameters::validate()` (`oops/util/parameters/Parameters.cc`); unset (the default), `validate()` is a no-op and only deserialization runs. Validation also needs oops built with the nlohmann JSON schema validator (`OOPS_HAVE_NLOHMANN_JSON_SCHEMA_VALIDATOR`).
+
+- **UKMO CI** runs all tests with `VALIDATE_PARAMETERS=1`.
+- **JCSDA CI** does not set it globally; only `oops_util_parameters` (`oops/src/CMakeLists.txt`) and `ufo_parameters` (`ufo/test/CMakeLists.txt`) set it via `ENVIRONMENT VALIDATE_PARAMETERS=1`.
+
+A test green on JCSDA CI but red on UKMO CI with a parameter error (unknown key, missing required, wrong type) is usually this asymmetry. Reproduce with:
+
+```bash
+VALIDATE_PARAMETERS=1 ctest --output-on-failure -R <pat>
+```
+
 ### `VALIDATE_PARAMETERS` bleeds into model-interface tests
 
-YAML schema validation is maintained only for the core repos (`oops`, `ioda`, `saber`, `ufo`). Model-interface repos (`fv3-jedi`, `soca`, `mpas-jedi`, `pyiri-jedi`, `coupling`) do not keep validator-clean schemas (e.g. ioda's `RoundRobin` distribution gets the patch `center`/`radius` injected at runtime by `oops::LocalEnsembleDA`, which the schema rejects with "additional properties are not allowed").
+YAML schema validation is maintained only for the core repos (`oops`, `ioda`, `saber`, `ufo`). Model-interface repos (`fv3-jedi`, `soca`, `mpas-jedi`, `pyiri-jedi`, `coupling`) do not keep validator-clean schemas (e.g. `oops::LocalEnsembleDA` injects the patch `center`/`radius` into any obs space that declares a `distribution:` block, so an explicit `RoundRobin` is rejected with "additional properties are not allowed").
 
-`oops` and `ufo` set `VALIDATE_PARAMETERS=1` per-test (`oops_util_parameters`, `ufo_parameters`; see `testing-patterns.md` § Runtime environment variables); the model-interface repos don't clear it. If your shell exports `VALIDATE_PARAMETERS=1` (common when working in oops/ufo), it inherits into ctest and breaks model-interface tests with false-positive validation failures.
+`oops` and `ufo` set `VALIDATE_PARAMETERS=1` per-test (above); the model-interface repos don't clear it. If your shell exports `VALIDATE_PARAMETERS=1` (common when working in oops/ufo), it inherits into ctest and breaks model-interface tests with false-positive validation failures.
 
 For any ctest invocation that touches model-interface tests (full bundle ctests, or runs in fv3-jedi/soca/mpas-jedi/pyiri-jedi/coupling), wrap with:
 

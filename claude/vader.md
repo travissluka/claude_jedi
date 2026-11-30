@@ -76,10 +76,7 @@ VADER recipes may require external configuration parameters (passed via `VaderPa
 
 ## Variable Naming Conventions
 
-VADER follows JEDI naming standards (from jedi-docs conventions):
-- **`wrt_dry_air`** / **`wrt_moist_air`** suffixes: mixing ratios can be expressed with respect to dry or moist air mass (e.g., `water_vapor_mixing_ratio_wrt_dry_air` vs `water_vapor_mixing_ratio_wrt_moist_air`)
-- **`at_interface`** suffix: values at level interfaces (half-levels) rather than mid-levels
-- **`at_surface`** / **`at_2m`** / **`at_10m`** suffixes: surface or near-surface quantities
+General JEDI name and unit conventions (suffixes, `wrt_*`, rename checklist): see `variable-naming.md`. VADER-specific:
 - Recipe `_A`, `_B`, `_C` suffixes distinguish different formulas for the same output variable
 - **`_percentage`** suffix: an input variable carried in non-standard units, converted to the standard (fraction) form by a dedicated unit-conversion recipe, e.g. `relative_humidity_at_2m_percentage` → `relative_humidity_at_2m` via `RelativeHumidityAt2m_A`
 

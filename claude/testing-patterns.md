@@ -172,10 +172,10 @@ These modify what a running test does (they are not selectors), so results depen
 
 | Variable | Effect | Default |
 |----------|--------|---------|
-| `VALIDATE_PARAMETERS` | JSON-schema validation of every `oops::Parameters` deserialization: surfaces unknown keys, missing required keys, type mismatches that are otherwise tolerated | unset (off). UKMO CI sets it globally; JCSDA CI does not. Only `oops_util_parameters` and `ufo_parameters` set it, via `ENVIRONMENT VALIDATE_PARAMETERS=1`. |
+| `VALIDATE_PARAMETERS` | JSON-schema validation of `oops::Parameters`; see [build-and-test.md](build-and-test.md#ctest-env-var-gotchas) | unset (off) |
 | `OOPS_DEBUG` / `OOPS_TRACE` | Verbose/trace logging in `LibOOPS` | unset |
 
-A test green on JCSDA CI but red on UKMO CI with a parameter error is usually `VALIDATE_PARAMETERS`; reproduce with `VALIDATE_PARAMETERS=1 ctest -R <pattern> --output-on-failure`. The reverse problem (an exported value breaking model-interface tests) is in `build-and-test.md` § ctest env-var gotchas. Mechanism: `parameters-system.md` § JSON schema validation.
+See [build-and-test.md](build-and-test.md#ctest-env-var-gotchas) for `VALIDATE_PARAMETERS` CI differences and how an exported value breaks model-interface tests.
 
 ## Adjoint Tests (Dot-Product Test)
 

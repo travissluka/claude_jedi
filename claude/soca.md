@@ -67,7 +67,7 @@ Manages the 3D ocean grid using ATLAS `NodeColumns` function space on a curvilin
 - **Vertical**: Z-coordinate levels, top-down (`levelsAreTopDown() = true`)
 - **Staggered grids**: `tohgrid()` / `tocgrid()` for H-grid ↔ C-grid transforms
 - **Iterator**: `GeometryIterator` provides 2D or 3D iteration (configurable via `IteratorDimension`)
-- `FieldsMetadata` stores per-field metadata (units, levels, staggering)
+- `FieldsMetadata` (C++) maps each field `name` to its `name surface`; the full per-field metadata (levels, grid/staggering, I/O names) is read from `fields_metadata.yml` on the Fortran side
 
 `fields_metadata.yml` templating: `categories: C` expands `<CATEGORY>`, and `layers: L` expands `<LEVEL>`, into `C*L` single-level entries. `layers` is distinct from `levels` (the array level-count of one field); it exists for CICE per-layer restart variables (`qice00N`, `sice00N`, `qsno00N`) where each layer is its own file variable. Both placeholders substitute into `io sup name` as well as `name`, `io name`, and `name surface`. Per-category ice `io name`s follow CICE restart conventions (`aice1`, `vice1`, `vsno1`) rather than the history-file `_h` suffix.
 
@@ -77,7 +77,7 @@ Manages the 3D ocean grid using ATLAS `NodeColumns` function space on a curvilin
 
 - **State**: read/write via `soca_io_mod` (see I/O). `rotate2north`/`rotate2grid` for wind rotation, `logtrans`/`expontrans` for log-space variables. `writeCice()` is the CICE update-mode writer (see I/O). Increment variables absent from the state are skipped with a warning when adding an increment
 - **Increment**: linear algebra (`axpy`, `dot_product_with`, `schur_product_with`), `getLocal`/`setLocal` via GeometryIterator, `diff` between states, `rmsByLevel`
-- **oops EnKF interface**: `Fields::allReduceInPlace(const eckit::mpi::Comm&)` (shared by State and Increment); State has `addFields`, `removeFields`; Increment has `schur_quotient_with(const Increment&)`. There is no `State(Variables, State)` ctor
+- **oops EnKF interface**: see [cross-repo-interactions.md](cross-repo-interactions.md#state) and [ensemble-da.md](ensemble-da.md#model-side-contract). `allReduceInPlace` lives on `Fields` (shared by State and Increment); `addFields`/`removeFields` on State, `schur_quotient_with` on Increment
 - **Serialization**: both support serialize/deserialize for MPI communication
 
 ### Model (`Model/OceanIceEmulator/`)
@@ -143,9 +143,7 @@ These are used in SABER outer block chains for ocean error covariance modeling. 
 
 ### Obs Localization (`ObsLocalization/`)
 
-`ObsLocRossby`: custom localization registered as `"Rossby"`. Inherits from `ufo::ObsHorLocGC99<GeometryIterator>` and adds `mult * rossby_radius` (read from the geometry iterator's `rossby_radius` field) to the configured Gaspari-Cohn lengthscale, so localization grows in low-latitude / deep-ocean regions.
-
-Configured under `obs localizations:` with `localization method: Rossby` and params `base value`, `rossby mult`, `min grid mult`, `min value`, `max value` (see `src/soca/ObsLocalization/README.md`). The realized scale is `L = base value + rossby mult · rossby_radius`, floored by `min grid mult · sqrt(cell area)`, clamped to `[min value, max value]`, then converted to a Gaspari-Cohn (GC99) cutoff as `L · 2 / sqrt(0.3)`. Works only with LETKF/GETKF ensemble solvers: it aborts under the sequential/EAKF solvers, and obs-obs localization is unsupported.
+`ObsLocRossby` (`localization method: Rossby`): GC99 horizontal localization whose lengthscale grows with the geometry iterator's `rossby_radius`; LETKF/GETKF only. See [ensemble-da.md](ensemble-da.md#observation-localization).
 
 ## Fortran Interop
 

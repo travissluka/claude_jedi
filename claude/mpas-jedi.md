@@ -41,7 +41,7 @@ Per-field `positive definite: true` in the template fields file marks a field po
 ### State / Increment (`State/`, `Increment/`)
 State holds prognostic variables via Fortran `mpas_fields` type. Converts to/from ATLAS FieldSet for SABER/UFO interaction. Increment provides full linear algebra (`axpy`, `dot_product_with`, `schur_product_with`, `dirac`), serialization, and `getLocal`/`setLocal` for localization.
 
-oops EnKF interface: State has `addFields`, `removeFields`, `allReduceInPlace(const eckit::mpi::Comm&)`; Increment has `allReduceInPlace` and `schur_quotient_with(const Increment&)`. There is no `State(Variables, State)` ctor.
+EnKF State/Increment methods (`addFields`, `removeFields`, `allReduceInPlace`, `schur_quotient_with`): see [cross-repo-interactions.md](cross-repo-interactions.md#state) and [ensemble-da.md](ensemble-da.md#model-side-contract). Implemented directly on State and Increment.
 
 `State::add_incr` optionally refreshes the diagnostic 2 m temperature and 2 m water-vapor mixing ratio from the lowest model level after each outer-loop update, gated by Geometry YAML key `update 2mTQ between outer loops` (default `false`). Enable when downstream H(x) consumes the 2 m fields and outer loops are large enough that the lowest model level drifts significantly from the post-add state.
 

@@ -17,12 +17,7 @@ Six stages, spanning three repos: ioda (stages 1, 6), ufo (stages 3, 4), oops (s
 **Entry**: `ObsSpace` constructor (`ioda/src/ObsSpace.cc`)
 
 1. **Read obs data** from HDF5/NetCDF files into either an OSDF frame (default) or an ObsGroup container
-2. **Distribute across MPI** via `Distribution`, which assigns each observation record to MPI ranks:
-   - `RoundRobin`: mod(record_idx, nranks), non-overlapping
-   - `Halo`: geographic radius, overlapping (uses `computePatchLocs()` for exclusive ownership)
-   - `Atlas` (`AtlasDistribution`): ATLAS mesh partition, non-overlapping
-   - `InefficientDistribution`: every rank holds all obs; `Identity`: keeps whatever the parallel reader produced
-   - full list and options in `ioda.md`
+2. **Distribute across MPI** via `Distribution` (default `RoundRobin`; `Halo` overlaps and uses `patchObs()` for exclusive ownership). See [ioda.md](ioda.md#obs-distributions).
 3. **Time window filter**: discard obs outside `[window.start, window.end)`
 4. **Categorize variables**: `obsvars_` (all), `initial_obsvars_` (from file), `derived_obsvars_` (computed), `assimvars_` (simulated by H(x))
 
@@ -34,26 +29,14 @@ Six stages, spanning three repos: ioda (stages 1, 6), ufo (stages 3, 4), oops (s
 
 **Orchestrator**: `Observer<MODEL, OBS>` (`oops/src/oops/base/Observer.h`)
 
-### Observer::initialize (once per outer loop)
+### Observer::initialize (each outer loop)
 
-1. Run `filter_->preProcess()`: pre-GetValues QC (time/domain checks)
-2. Collect required variables from operator and filters
-3. Create observation `Locations` object (lat/lon/time + sampling method)
-4. Group variables by sampling method (different interpolation paths)
-5. Create `GetValues` instances, one per variable group
+1. Build the `ObsFilters` for this iteration and run `filter_->preProcess()`: pre-GetValues QC (time/domain checks)
+2. First call only: collect required variables from operator, bias, and filters; build `Locations` (lat/lon/time per sampling method) from `obsop_->locations()`; create one `GetValues` for the obs space (skipped when GeoVaLs are read from file)
 
-### GetValues constructor (`oops/src/oops/base/GetValues.h`)
+### GetValues
 
-**Critical MPI exchange**:
-1. Build `LocalInterpolator::makeTargetPartitioner(geom)` (generic interpolators: `oops::SourceProximityPartitioner`) and call `partitioner.interpolatingTask(lat, lon)` per obs location to find the interpolating MPI rank
-2. `comm_.allToAll()`: exchange obs locations so each rank receives obs in its geographic domain
-3. Create `LocalInterpolator` objects for each rank's obs
-
-### During model integration
-
-- `GetValues::process(State)` called at each model timestep
-- Model fields interpolated along vertical paths at obs locations
-- Results collected into `GeoVaLs` object
+Obs locations are sent to the model rank that interpolates them (`allToAll`), model fields are interpolated there during time stepping, and results return to the obs-owning rank to fill `GeoVaLs`. See [cross-repo-interactions.md](cross-repo-interactions.md#how-getvalues-bridges-model-to-observations).
 
 ### GeoVaLs (`ufo/src/ufo/GeoVaLs.h`)
 
@@ -182,7 +165,7 @@ Once masked, the observation is invisible to all subsequent operations. This is 
 | Point | Where | What |
 |-------|-------|------|
 | Obs distribution | ObsSpace constructor | Obs assigned to ranks via Distribution |
-| GetValues exchange | `GetValues` constructor (`allToAll`) | Obs locations sent to interpolating ranks |
+| GetValues exchange | `GetValues` constructor (`allToAll`), `finalize`/`fillGeoVaLs` (`iSend`/`iReceive`) | Obs locations to interpolating ranks; interpolated values back to obs owners |
 | Dot product | `ObsVector::dot_product_with()` | Local sum + `MPI_Allreduce` |
 | Obs count | `ObsVector::nobs()` | Local count + `MPI_Allreduce` |
 | Patch ownership | `Distribution::patchObs()` | Prevents double-counting in Halo distribution |
@@ -195,6 +178,40 @@ Filter sets QC flag > 0
     → values set to missing constant
       → dot_product_with() skips missing
         → Jo excludes rejected obs term
+```
+
+## 3DVar cycle end to end
+
+Where the observation path sits in a full variational run (`oops::Variational` → `IncrementalAssimilation`):
+
+```
+YAML
+  cost function:
+    ├─ geometry ─────────────→ MODEL::Geometry (grid, MPI layout)
+    ├─ background ───────────→ MODEL::State (read from file)
+    ├─ background error ─────→ covariance via CovarianceFactory
+    │                           (covariance model: SABER → saber::ErrorCovariance<MODEL> → block chain)
+    └─ observations ─────────→ ioda::ObsSpace[] (stage 1)
+                               ufo::ObsOperator[], ufo::ObsFilters[], ufo::ObsBias
+  variational:
+    ├─ minimizer ────────────→ oops::Minimizer (DRPCG, PCG, ... via factory)
+    └─ iterations ───────────→ one entry per outer loop
+  output: ───────────────────→ analysis / increment writers
+
+Execution:
+1. CostFunction<MODEL, OBS> built from `cost function:` (cost type 3D-Var → CostFct3DVar)
+2. Outer loop: nonlinear evaluation; GetValues interpolates the background to obs
+   locations, ObsOperator computes H(x_b), filters run, departures d = y - H(x_b);
+   B, H, and obs bias are relinearized
+3. Inner loop: the minimizer solves for dx in control space, applying the linearized
+   operators as matrix objects (BMatrix, HMatrix/HtMatrix, RinvMatrix, HtRinvHMatrix,
+   HessianMatrix, depending on the algorithm):
+   a. B dx (SABER: Increment → FieldSet → block chain → FieldSet → Increment)
+   b. H dx (GetValues TL: Increment → interpolate → GeoVaLs → ObsOperator TL)
+   c. H^T dy (adjoint of b)
+   d. R^{-1} dy
+4. Update x ← x + dx; repeat outer loops per `iterations:`
+5. Variable change (VADER + model-specific) if needed; write `output:`
 ```
 
 ## Key Files Reference

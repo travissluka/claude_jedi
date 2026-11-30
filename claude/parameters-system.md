@@ -155,14 +155,7 @@ Available: `minItemsConstraint(n)`, `maxItemsConstraint(n)`, `nonEmptyConstraint
 
 `validateAndDeserialize()` first generates a JSON schema from all registered parameters and validates against it, then deserializes. Provides detailed error paths on failure.
 
-Schema validation is **off by default**: it is gated by the `VALIDATE_PARAMETERS` environment variable, read once in `LibOOPS::initialise()` (`oops/util/LibOOPS.cc`) and consulted in `Parameters::validate()` (`oops/util/parameters/Parameters.cc`). When unset, `validate()` is a no-op and only the deserialize step runs.
-
-CI behavior differs by site:
-
-- **UKMO CI** runs all tests with `VALIDATE_PARAMETERS=1`.
-- **JCSDA CI** does **not** set it globally; only the dedicated `oops_util_parameters` test enables it via `ENVIRONMENT VALIDATE_PARAMETERS=1` in `oops/src/CMakeLists.txt`.
-
-This asymmetry is the usual root cause of "tests pass on JCSDA, fail on UKMO" with parameter-related errors (unknown key, missing required, wrong type). Reproduce locally by exporting `VALIDATE_PARAMETERS=1` before running ctest.
+Schema validation is off unless the `VALIDATE_PARAMETERS` environment variable is set; see [build-and-test.md](build-and-test.md#ctest-env-var-gotchas) for the mechanism, CI differences, and test gotchas.
 
 ## Supported Types
 

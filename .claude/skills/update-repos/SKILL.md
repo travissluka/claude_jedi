@@ -6,7 +6,7 @@ description: >-
   review, and produce a cross-repo summary highlighting impact on active projects.
   Use when: "update repos", "sync bundle", "what changed", "pull latest",
   "update docs", or any variation.
-argument-hint: "[repo...] [--no-pull] [--no-docs] [--docs-only]"
+argument-hint: "[repo...] [--no-pull] [--no-docs] [--docs-only] [--cleanup]"
 allowed-tools:
   - Bash
   - Read
@@ -29,6 +29,16 @@ Parse `$ARGUMENTS` for:
 - **`--no-pull`**: Skip git fetch/pull/merge (Phase 1). Just analyze and update docs.
 - **`--no-docs`**: Skip doc update proposals (Phase 3). Just sync and report.
 - **`--docs-only`**: Skip git sync. Analyze changes and update `claude/*.md` files only. Implies `--no-pull`.
+- **`--cleanup`**: After the normal run, do the Doc Cleanup pass (see "Doc Cleanup" below).
+
+## Docs describe current state only
+
+Every `claude/*.md` edit, in refreshes and cleanups alike, describes what the code IS on `origin/develop`, never how it got there:
+- No PR or issue numbers (`#1234`, `PR #1234`, `ufo#4176`). Exception: process docs (`pr-conventions.md`, `maintainers.md`) where a number is an illustrative example.
+- No change narrative: "formerly X", "renamed from", "was moved", "no longer", "now does", "previously", "replaced by", "removed in". If something was removed, delete its mention; if renamed, use only the new name.
+- No dates or session narration in body text. The only date is the line-3 header stamp, which the skill uses to compute diffs.
+- No em-dashes in new text (use commas, parentheses, colons).
+Subagent prompts for drafting or applying edits must repeat these rules verbatim.
 
 ## Configuration
 
@@ -236,6 +246,8 @@ For each repo, draft specific targeted edits:
 - Outdated information to correct
 - Updated commit hash + today's date for the header line
 
+Draft every edit under "Docs describe current state only": rewrite the affected sentence to the new state, don't append a note about the change.
+
 Also draft any `CLAUDE.md` edits if relevant.
 
 ### 3c. Present for review
@@ -309,7 +321,41 @@ _(omit section if every source repo is documented; otherwise list undocumented r
 - [ ] Resolve merge conflict in <repo> (if any from Phase 1)
 - [ ] Review <repo> changes for <project> impact
 - [ ] Consider adding claude/<repo>.md (if significant undocumented changes)
+- [ ] Doc cleanup due (only if the check below trips; suggest `/update-repos --cleanup`)
 ```
+
+**Cleanup-due check** (run every time, unless this run is already `--cleanup`). There is no stored "last cleaned" date; derive it from git:
+
+```bash
+last=$(git log -1 --format=%H --grep='^Doc cleanup' -- claude/)
+git rev-list --count ${last:+$last..}HEAD -- claude/      # refresh commits since last cleanup
+wc -l claude/*.md | sort -n | tail -3                       # largest docs
+grep -cE '#[0-9]{3,5}\b|formerly|renamed from|no longer' claude/*.md | sort -t: -k2 -n | tail -3
+```
+
+Flag cleanup as due if 6+ commits touched `claude/` since the last `Doc cleanup:` commit, any doc exceeds 300 lines, or any doc has 5+ history markers.
+
+---
+
+## Doc Cleanup (`--cleanup`)
+
+Periodic consolidation to undo the drift that append-only refreshes cause. Run after a normal sync so it works against current develop.
+
+1. **Per-doc agents (parallel, ≤8 agents; pair small docs).** Each agent rewrites its file(s) in place with Edit, applying the "current state only" rules above, plus:
+   - Spot-check that named classes, files, YAML keys, block names, and test names exist on `origin/develop` (`git -C bundle/<repo> grep <sym> origin/develop`); delete what doesn't.
+   - Collapse appended paragraphs into the section they belong to; remove repetition within the file.
+   - Target ≤250 lines per doc, ≤300 hard; cut low-value detail (implementation trivia a reader can grep for) before cutting architecture.
+   - Keep the line-3 header unchanged.
+   - Do NOT edit other docs; report cross-doc duplication (topic + both locations) instead.
+2. **Main thread:** resolve reported duplication (pick one home, replace the other with a one-line pointer), rebuild `INDEX.md` so every entry resolves, and check the `claude/` index table in `CLAUDE.md` matches the files and their scope.
+3. **Review:** show `git diff --stat -- claude/` plus a per-file summary of what was cut; user reviews the diff before commit.
+4. **Commit** with a message starting `Doc cleanup:` (the cleanup-due check keys on this prefix).
+5. **Gap scan** (after the cleanup commit): find topics that deserve their own cross-cutting doc, or should move into an existing one. Signals:
+   - Duplication reported by the step-1 agents: the same topic in 3+ docs.
+   - Cross-repo commit themes: subjects recurring in 3+ repos since the last `Doc cleanup:` commit (`git -C bundle/<repo> log --since=<that date> --format=%s origin/develop`, grouped by theme).
+   - INDEX.md fan-out: topics whose rows point at 4+ docs.
+   - Active work: themes in the user's active-project memories that no doc covers coherently.
+   For each candidate, propose: name, scope, which sections it absorbs from which docs (those become one-line pointers), or "fold into existing doc X". Present the list; create nothing without approval. Approved new docs get a row in the `claude/` index table in `CLAUDE.md` and INDEX.md entries, committed as `Doc cleanup: consolidate <topic>`.
 
 ---
 

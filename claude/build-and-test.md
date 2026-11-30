@@ -93,7 +93,7 @@ If this section gets out of sync with CMake, refresh it as part of `/update-repo
 | **oops** | Eigen3, optional GPTL |
 | **ioda** | optional pybind11 (Python bindings), HDF5, ODB, BUFR backends |
 | **ufo** | optional crtm, rttov, gsw, ropp-ufo, geos-aero |
-| **saber** | vader, optional FFTW, ECTRANS, gsibec 1.4.4, PyTorch/LibTorch (for TorchBalance) |
+| **saber** | vader, atlas >= 0.43.0 (`find_package`, #1379), optional FFTW, ECTRANS, gsibec 1.4.4, PyTorch/LibTorch (for TorchBalance) |
 | **vader** | optional GSW (enables ocean recipes) |
 | **fv3-jedi** | fv3-jedi-lm ≥1.5.0, FMS 2023.04, optional crtm/gsibec 1.4.4/GEOS GCM/UFS |
 | **soca** | FMS 2023.3.0 (R8) — used for `fms_init`/`fms_end`, mpp domain decomposition, and `mpp_broadcast`/`mpp_gather`/`mpp_scatter`; `fms_io_mod` is no longer linked (replaced by in-tree `src/soca/IO/soca_io_mod.F90` direct-netCDF). GSL-lite, MOM6 (`external/mom6`), Icepack (`external/icepack`), optional PyTorch (for MLBalance) |

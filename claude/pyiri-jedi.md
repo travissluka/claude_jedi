@@ -1,6 +1,6 @@
 # PyIRI-JEDI
 
-> Last updated against commit `a16c59ff` (2026-11-09). Run `cd bundle/pyiri-jedi && git log --oneline a16c59ff..HEAD` to see what changed since.
+> Last updated against commit `d2a0cf6f` (2026-11-30). Run `cd bundle/pyiri-jedi && git log --oneline d2a0cf6f..HEAD` to see what changed since.
 >
 > **Covers:** pyiri::Traits, PyIRI Python submodule, ObsSpacePyiri, ObsIterator, FieldsPyiri/StatePyiri, LETKF for ionosphere, field-line tracing, VTEC/slant TEC/electron density obs, CFFI Python↔Fortran bindings, custom interpolators for field-aligned geometry, SI density units, background/ensemble builder scripts.
 
@@ -63,7 +63,7 @@ Both expose Python interfaces via CFFI builders in `python/pyiri_jedi/`. `python
 
 ### State & Geometry
 - `StatePyiri` — ionospheric state container; declares `friend class IncrementPyiri` so `accumul()` can reach `xx.fields_`
-- `IncrementPyiri` — state increments for DA. As of PR #177 this is no longer a stub: `+=`, `-=`, `*=`, `=`, `zero()`, `zero(DateTime)`, `ones()`, `random()`, `norm()`, `sqrt()`, `accumul()`, `schur_product_with()`, `dot_product_with()`, `write()`, and serialize/deserialize are all implemented; only `dirac()` still throws `NotImplemented`. There is also a geometry-resize-style constructor `IncrementPyiri(const GeometryPyiri&, const IncrementPyiri&)` that only asserts the dimensions match — it does **not** interpolate.
+- `IncrementPyiri` — state increments for DA. As of PR #177 this is no longer a stub: `+=`, `-=`, `*=`, `=`, `zero()`, `zero(DateTime)`, `ones()`, `random()`, `norm()`, `sqrt()`, `accumul()`, `schur_product_with()`, `dot_product_with()`, `write()`, and serialize/deserialize are all implemented; only `dirac()` still throws `NotImplemented`. oops EnKF interface (#220): `StatePyiri` has `addFields`, `removeFields`, `allReduceInPlace(const eckit::mpi::Comm&)`; `IncrementPyiri` has `allReduceInPlace` and `schur_quotient_with` (throws on divide by zero); all backed by `FieldsPyiri`. There is also a geometry-resize-style constructor `IncrementPyiri(const GeometryPyiri&, const IncrementPyiri&)` that only asserts the dimensions match — it does **not** interpolate.
 - `FieldsPyiri` — field/variable storage; backs the Increment methods above. `norm()` is an MPI-allReduced RMS (`sqrt(sum/count)`, not a plain L2 norm) and `dot_product_with()` also allReduces. `random()` uses `util::NormalDistribution<float>` with a fixed seed 7, mean 1.0, sdev 1.0. `sqrt()` throws on negative input. Serialization packs `data_` followed by `time_`. `FieldsPyiri(other, copy=false)` zeroes; new `getData()` accessor. `write()` no longer throws `BadValue` on a `member` mismatch — `member` defaults to `imember_` and `zero padding` to 3, so ensemble output paths silently follow config.
 - `GeometryPyiri` — domain from restart/grid NetCDF files. Gridded vars include `height_wrt_surface` plus (PR #161) `path_length` and `pathsum_weights`, all sized from `zalt`. `getVarInterpolatedSize()` for gridded vars returns `2*nz + 2*nft + nlt` (theoretical max cell-face intersections for a straight line through the grid), up from `nz + nft`; the interpolator fill-pads unused elements.
 - `GeometryPyiriIterator` — grid point iterator
@@ -108,7 +108,7 @@ Both tracegrid interpolators take `max_levels` per variable from `GeometryPyiri:
 | `vexbp` | (nlt, nft, nz) | ExB drift velocity |
 | `f107_msis` | scalar | F10.7 solar flux index |
 
-Densities are SI (PR #201): `FieldsPyiri::read()` asserts the `deni` `units` attribute is `m-3` (via `PyiriDataFile::get_att`), and `ObsOpVtecPyiri` scales electron density to cm-3 before integrating to avoid overflow.
+Densities are SI (PR #201): `FieldsPyiri::read()` and `geovals_writer.py` convert `dene`/`deni` from their `units` attribute (`m-3` or `cm-3`) to `m-3` (#213); `write()` converts back to the background file's units; and `ObsOpVtecPyiri` scales electron density to cm-3 before integrating to avoid overflow.
 
 Grid dimensions: `nz` (~16 along field line), `nft` (~9 field lines), `nlt` (~16 longitudes), `nion` (2 species: O+, NO+).
 
@@ -171,4 +171,4 @@ VTEC tests via UFO `PathSum` (`testinput/hofx3d_vertical_tec.yaml`, `path type: 
 
 **Split observer/solver test** (PR #161): `test_pyirijedi_split_solver_letkf` runs `pyirijedi_LETKF_ufo` on `testinput/letkf_split_solver.yaml`, which reads a pre-computed ensemble H(x) file (`ens_tec_with_geovals.nc`, produced by `ensemble_tec_writer.py`) via `driver: {read HX from disk: true, do posterior observer: false}`, uses the UFO `Identity` operator on `totalElectronContent` with an empty `obs localizations` list, and updates only `state_vars: [ion_density, f107a_msis]`. Companion tests: `test_pyirijedi_split_observer_tec_writer` (Python) and `test_pyirijedi_grid_points_equal` (C++, `test/mains/grid_points_equal_test.cc`, exercises `GridPoint3` equality).
 
-**oops-interface tests**: `pyirijedi_increment` (PR #177, `test/mains/TestIncrement.cc`) runs the standard `oops::test::Increment<PyiriTraits>` suite from `test/testinput/increment.yaml` — the repo's first oops-interface test. The YAML sets `skip dirac test: true`, `skip atlas: true`, `test atlas interface: false`, tolerance `1e-5`, and the test runs with `OOPS_TRACE=1`.
+**oops-interface tests**: `pyirijedi_increment` (PR #177, `test/mains/TestIncrement.cc`) runs the standard `oops::test::Increment<PyiriTraits>` suite from `test/testinput/increment.yaml` — the repo's first oops-interface test. The YAML sets `skip dirac test: true`, `skip atlas: true`, `test atlas interface: false`, tolerance `1e-5`, and the test runs with `OOPS_TRACE=1`. `test/mains/TestState.cc` runs the oops State suite from `test/testinput/state.yaml`.

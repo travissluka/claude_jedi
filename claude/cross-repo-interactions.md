@@ -1,6 +1,6 @@
 # Cross-Repo Interactions
 
-> Last updated 2026-11-09. Based on the same repo commits as the individual `claude/*.md` files.
+> Last updated 2026-11-30. Based on the same repo commits as the individual `claude/*.md` files.
 >
 > **Covers:** MODEL template contract (Geometry/State/Increment/Model/LinearModel/VariableChange/LinearVariableChange/ErrorCovariance/ModelAux*/LocalInterpolator/ModelData), ufo::ObsTraits, GetValues<MODEL,OBS>, saber::ErrorCovariance<MODEL>, instantiateCovarFactory, instantiateObsFilterFactory, instantiateObsLocFactory, ATLAS as shared data layer, impact map (what-changes-affects-what), C++/Fortran interop patterns (ISO_C_BINDING / opaque-handle / ATLAS bridge), coupled DA, CRTM integration.
 
@@ -15,7 +15,7 @@ oops::Variational<fv3jedi::Traits, ufo::ObsTraits>
 oops::LocalEnsembleDA<mpas::Traits, ufo::ObsTraits>
 ```
 
-- **`MODEL`** is a Traits struct (defined in each model repo) bundling all model-specific types: Geometry, State, Increment, Model, LinearModel, VariableChange, ErrorCovariance, etc.
+- **`MODEL`** is a Traits struct (defined in each model repo) bundling all model-specific types: Geometry, State, Increment, Model, LinearModel, VariableChange, ErrorCovariance, etc. It must also define `static void registerNorms()` (may be empty), called by `oops::instantiateNormFactory<MODEL>()` (#3413).
 - **`OBS`** is `ufo::ObsTraits` (defined in `ufo/src/ufo/ObsTraits.h`), bundling observation types from both UFO and IODA: `ioda::ObsSpace`, `ioda::ObsVector`, `ufo::ObsOperator`, `ufo::GeoVaLs`, `ufo::ObsFilters`, `ufo::ObsBias`, etc.
 
 ## What MODEL Must Implement
@@ -36,7 +36,7 @@ oops `interface/` headers wrap the inner classes automatically — model repos o
 
 ### State
 
-Required constructors: `(Geometry, Variables, DateTime)` (empty), `(Geometry, Configuration)` (read/analytic), `(Geometry, State)` (copy + resolution change), `(Variables, State)` (copy + variable change), `(State)` (copy).
+Required constructors: `(Geometry, Variables, DateTime)` (empty), `(Geometry, Configuration)` (read/analytic), `(Geometry, State)` (copy + resolution change), `(State)` (copy). No `(Variables, State)` ctor (#3446).
 
 | Method | Purpose |
 |--------|---------|
@@ -46,6 +46,8 @@ Required constructors: `(Geometry, Variables, DateTime)` (empty), `(Geometry, Co
 | `accumul(double, const State &)` | `this += w * other` |
 | `toFieldSet(FieldSet &) const` / `fromFieldSet(const FieldSet &)` | **ATLAS bridge.** `toFieldSet` includes halo; `fromFieldSet` reads interior only. |
 | `serialSize()`, `serialize(vec)`, `deserialize(vec, i)` | Used in 4DEnVar, weak 4DVar, Block-Lanczos |
+| `addFields(Variables)`, `removeFields(Variables)` | Allocate zeroed new fields / drop existing ones (#3456) |
+| `allReduceInPlace(const eckit::mpi::Comm &)` | Sum across ensemble comm (#3456) |
 
 ### Increment
 
@@ -58,6 +60,8 @@ Required constructors: `(Geometry, Variables, DateTime)` (zero), `(Geometry, Inc
 | `dirac(Configuration)` | Impulse response (SABER tests) |
 | `+=`, `-=`, `*=(double)`, `axpy(w, dx)` | Linear algebra |
 | `dot_product_with(Increment)`, `schur_product_with(Increment)` | Inner/Hadamard products |
+| `schur_quotient_with(Increment)` | Elementwise divide (#3456) |
+| `allReduceInPlace(const eckit::mpi::Comm &)` | Sum across ensemble comm (#3456) |
 | `random()` | Randomize (tests) |
 | `accumul(double, const State &)` | `this += w * state` (WeightedDiff) |
 | `getLocal(GeometryIterator)` → `LocalIncrement`, `setLocal(LocalIncrement, GeometryIterator)` | Column access — **essential for LETKF/GETKF** |
@@ -204,6 +208,8 @@ The `instantiate*Factory` calls register static `Maker` objects that link YAML c
 2. Registers `"SABER"` as a covariance model name → `saber::ErrorCovariance<MODEL>`
 3. `instantiateLocalizationFactory<MODEL>()` — registers SABER localization
 4. `instantiateBlockChainFactory<MODEL>()` — registers `parametric`, `ensemble`, `hybrid` chain types
+
+**`oops::instantiateNormFactory<MODEL>`** (called by `Variational` and `ControlPert` ctors) registers `Scalar` (`NormScalar`), then calls `MODEL::registerNorms()`. Model norms register `NormFactory<MODEL>` makers (ctor args `(Variables, Configuration, State)`) for `interface::Norm<MODEL,IMPL>`; used by `CostJcDFI` via its `norm:` sub-config (#3413).
 
 ## ATLAS as the Common Data Layer
 

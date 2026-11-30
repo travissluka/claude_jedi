@@ -1,6 +1,6 @@
 # jedi-docs
 
-> Last updated against commit `c71b63ab` (2026-11-09). Run `cd bundle/jedi-docs && git log --oneline c71b63ab..HEAD` to see what changed since.
+> Last updated against commit `25011240` (2026-11-30). Run `cd bundle/jedi-docs && git log --oneline 25011240..HEAD` to see what changed since.
 >
 > **Covers:** IODA data conventions (variable naming, units, groups), spack-stack/JEDI version compatibility, JEDI git flow (main/develop/feature/bugfix/hotfix/release), YAML config reference, JEDI-EDU tutorials, build troubleshooting FAQ.
 

@@ -1,6 +1,6 @@
 # VADER (The VAriable DErivation Repository)
 
-> Last updated against commit `90120117` (2026-11-09). Run `cd bundle/vader && git log --oneline 90120117..HEAD` to see what changed since.
+> Last updated against commit `335b5541` (2026-11-30). Run `cd bundle/vader && git log --oneline 335b5541..HEAD` to see what changed since.
 >
 > **Covers:** Vader, RecipeBase, DefaultCookbook, VaderParameters, planVariable algorithm, _A/_B/_C recipe variants, changeVar/changeVarTraj/changeVarTL/changeVarAD, AirTemperature, DryAirDensity, HydrostaticPressure, RelativeHumidity, MoistureControl, Met Office SVP lookup tables (`src/mo/`), DustBin1MassConcentration_A, DustBin2MassConcentration_A, eval_dust_bin_mass_concentration_nl, the dust 2-mode recipes and `eval_dust_2mode_variables`, the GSI-flavor `_B` cloud recipes, `util::for_each_column`, GSW OceanConversions, adjoint dot-product test pattern, adding a new recipe.
 
@@ -41,6 +41,7 @@ Public API:
 - `changeVar(FieldSet&, Variables&)` — nonlinear variable change; plans and executes recipes
 - `changeVarTraj(FieldSet&, Variables&)` — store trajectory for TL/AD
 - `changeVarTL(FieldSet&)` / `changeVarAD(FieldSet&)` — tangent linear / adjoint (AD runs in reverse order)
+- `planVariables(Variables&, Variables&, vaderPlanType&)`: 3-arg planner, public so callers can build a plan without executing it (#430)
 
 **`planVariable()` algorithm** — the core planning engine:
 1. Check if variable already available → done
@@ -99,9 +100,14 @@ VADER follows JEDI naming standards (from jedi-docs conventions):
 
 **Density** (3): DryAirDensity, DryAirDensityLevelsMinusOne, AirDensityLevelsMinusOne. `DryAirDensity_A` takes `air_temperature`, `air_pressure`, and `water_vapor_mixing_ratio_wrt_moist_air`, computing the dry-air density ρ_dry = p(1−q)/(Rd T(1+ε* q)) with ε* = 1/ε − 1; needs model data `gas_constant_of_dry_air` and `epsilon` (#415)
 
-**Wind** (3): EastwardWindAt10m, NorthwardWindAt10m, WindReductionFactorAt10m
+**Wind** (#434, #446; all in `src/vader/recipes/`):
+- `RatioOfWind10mToSurfaceAdjacent_A` → `ratio_of_wind_at_10m_to_wind_at_surface_adjacent_layer` (10 m wind over lowest-level wind, from `{eastward,northward}_wind_at_10m` + `{eastward,northward}_wind`)
+- `{Eastward,Northward}WindAt10m_A` (NL: ratio times lowest-level wind) and `_B` (TL/AD only, ratio held fixed); both listed in `DefaultCookbook.h` for `{eastward,northward}_wind_at_10m`
+- `WindSpeedAt10m` `_A`/`_B` (ratio times lowest-level speed, fv3-jedi `crtm_surface` mirror), `_C` (from the 10 m components); `WindToDirectionAt10m_A` (from the 10 m components)
+- `*AtSurfaceAdjacentLayer_A` recipes, moved out of `betaNames_CRTMRecipes/` (formerly `*AtSurface`): `{Eastward,Northward}WindAtSurfaceAdjacentLayer`, `WindSpeedAtSurfaceAdjacentLayer`, `WindFromDirectionAtSurfaceAdjacentLayer`, `WindToDirectionAtSurfaceAdjacentLayer`, all with TL/AD
+- Speed/direction math shared via `WindFromComponents.{h,cc}`
 
-**Aerosol** (10): ParticulateMatter2p5 (2), SulfateMassFraction, RainMixingRatio, DustBin1MassConcentration_A, DustBin2MassConcentration_A (NL-only; LFRIC UKCA/GLOMAP 2-mode → CLASSIC 2-bin dust; products `mass_fraction_of_dust00{1,2}_in_air`; eval in `src/mo/eval_dust_2bin_mass_concentration.{h,cc}`), plus four **dust 2-mode** recipes running the opposite direction (CLASSIC 2-bin → UKCA/GLOMAP 2-mode, via a 6-bin intermediate), all with **full TL/AD**, eval in `src/mo/eval_dust_2mode_variables.{h,cc}`, ingredients drawn from `mass_fraction_of_dust00{1,2}_in_air`:
+**Aerosol** (10): ParticulateMatter2p5 (2), SulfateMassFraction (`_A` outputs `mass_fraction_of_sulfate_in_air` in kg/kg from ppmv; UFO CRTM needs `model units coeff: 1e9`, #443), RainMixingRatio, DustBin1MassConcentration_A, DustBin2MassConcentration_A (NL-only; LFRIC UKCA/GLOMAP 2-mode → CLASSIC 2-bin dust; products `mass_fraction_of_dust00{1,2}_in_air`; eval in `src/mo/eval_dust_2bin_mass_concentration.{h,cc}`), plus four **dust 2-mode** recipes running the opposite direction (CLASSIC 2-bin → UKCA/GLOMAP 2-mode, via a 6-bin intermediate), all with **full TL/AD**, eval in `src/mo/eval_dust_2mode_variables.{h,cc}`, ingredients drawn from `mass_fraction_of_dust00{1,2}_in_air`:
 - `DustAccumulationModeMassFraction_A` → `mass_fraction_of_dust_accumulation_aerosol_particles_in_air` (bin 1 only)
 - `DustCoarseModeMassFraction_A` → `mass_fraction_of_dust_coarse_aerosol_particles_in_air` (bins 1 and 2)
 - `DustAccumulationModeNumberFraction_A` → `number_fraction_of_accumulation_aerosol_particles_in_air` (bin 1 only)
@@ -111,22 +117,22 @@ Like the CRTM-convention recipes, these register only via `RecipeMaker` and are 
 
 **Water totals** (5): TotalWater, TotalWaterMixingRatio (dry/wet), TotalRelativeHumidity (2)
 
-**Ocean** (3, requires GSW, in `src/vader/betaNames_CRTMRecipes/`): SeaWaterTemperature (`_A`, plus `_B` with TL/AD: `sea_water_potential_temperature` + `sea_water_salinity` → `sea_water_temperature`, PR #208), SeaWaterPotentialTemperature (`_A`)
+**Ocean** (3, requires GSW, in `src/vader/betaNames_CRTMRecipes/`): SeaWaterTemperature (`_A`, plus `_B` with TL/AD: `sea_water_potential_temperature` + `sea_water_salinity` → `sea_water_temperature`, PR #208), SeaWaterPotentialTemperature (`_A`). The `sea_water_salinity` ingredient is practical salinity, not absolute (#445)
 
-**CRTM convention** (~58 incl. the 3 Ocean recipes, `src/vader/betaNames_CRTMRecipes/`, PRs #332 + #382): recipes producing CRTM-convention variable names for the radiance forward operator: CloudLiquidWater/CloudLiquidIce, Graupel, Hail, RainWater, SnowWater, MassContentOf{CloudIce,CloudLiquidWater,Graupel,Hail,Rain,Snow}InAtmosphereLayer, EffectiveRadiusOf{CloudIce,CloudLiquidWater,Graupel,Hail,Rain,Snow}Particle, SkinTemperatureAtSurface (renamed from SkinTemperature in #382; + WhereLand/Sea/Ice/Snow area-fraction blends), {Ice,Land,Water}AreaFraction (with `_B` variants), SurfaceSnowAreaFraction (+ `_B`), {Eastward,Northward}WindAtSurface, WindSpeedAtSurface, WindFromDirectionAtSurface, TropopausePressure. PR #382 (CRTM Surface Variable Transforms) added a batch of surface recipes (WindSpeedAt10m `_A`/`_B`, WindToDirectionAtSurface, AverageSurfaceTemperatureWithinFieldOfView) plus a new `GSI_Specific/` subdirectory of GSI-convention surface recipes: GsiSnowWaterEquivalent, GsiSurfaceTypeIndex, LandTypeIndexIgbp, LandTypeIndexNpoess, LeafAreaIndex, SoilTemperature, SoilType, SurfaceSnowThickness, VegetationAreaFraction, VegetationTypeIndex, VolumeFractionOfCondensedWaterInSoil. **TL/AD is no longer uniformly absent**: SkinTemperatureAtSurface*, {Ice,Land,Water}AreaFraction, SurfaceSnowAreaFraction, WindFrom/ToDirectionAtSurface, WindSpeedAtSurface, and AverageSurfaceTemperatureWithinFieldOfView now carry TL/AD; the `GSI_Specific/` recipes remain NL-only `_A`. These register only via `RecipeMaker` (factory); `DefaultCookbook.h` is unchanged, so they are factory-available but **not** wired into the default cookbook.
+**CRTM convention** (~51 incl. the 3 Ocean recipes, `src/vader/betaNames_CRTMRecipes/`, PRs #332 + #382): recipes producing CRTM-convention variable names for the radiance forward operator: CloudLiquidWater/CloudLiquidIce, Graupel, Hail, RainWater, SnowWater, MassContentOf{CloudIce,CloudLiquidWater,Graupel,Hail,Rain,Snow}InAtmosphereLayer, EffectiveRadiusOf{CloudIce,CloudLiquidWater,Graupel,Hail,Rain,Snow}Particle, SkinTemperatureAtSurface (renamed from SkinTemperature in #382; + WhereLand/Sea/Ice/Snow area-fraction blends), {Ice,Land,Water}AreaFraction (with `_B` variants), SurfaceSnowAreaFraction (+ `_B`), TropopausePressure. PR #382 (CRTM Surface Variable Transforms) added AverageSurfaceTemperatureWithinFieldOfView plus a new `GSI_Specific/` subdirectory of GSI-convention surface recipes: GsiSnowWaterEquivalent, GsiSurfaceTypeIndex, LandTypeIndexIgbp, LandTypeIndexNpoess, LeafAreaIndex, SoilTemperature, SoilType, SurfaceSnowThickness, VegetationAreaFraction, VegetationTypeIndex, VolumeFractionOfCondensedWaterInSoil. **TL/AD is no longer uniformly absent**: SkinTemperatureAtSurface*, {Ice,Land,Water}AreaFraction, SurfaceSnowAreaFraction, and AverageSurfaceTemperatureWithinFieldOfView carry TL/AD; the `GSI_Specific/` recipes remain NL-only `_A`. These register only via `RecipeMaker` (factory); `DefaultCookbook.h` is unchanged, so they are factory-available but **not** wired into the default cookbook.
 
 `GSI_Specific/` is not surface-only: it also holds four NL-only `_B` cloud recipes that reproduce the fv3-jedi/GSI `crtm_ade_efr` calculation bit-for-bit, all applying a `min_qx = 1e-8` mixing-ratio threshold (cells below it are set to 0):
 - `EffectiveRadiusOfCloudLiquidWaterParticle_B` (from `air_temperature` and `cloud_liquid_water`): `max(1, 5 + 5*min(1, (tice - T)*0.05))`
 - `EffectiveRadiusOfCloudIceParticle_B` (from `air_temperature`, `cloud_liquid_ice`, `air_pressure`, `water_vapor_mixing_ratio_wrt_moist_air`): a four-band `T - tice` power law on `qi * rho_air`, floored at 5
 - `MassContentOfCloudLiquidWaterInAtmosphereLayer_B` / `MassContentOfCloudIceInAtmosphereLayer_B` (from the mixing ratio, `air_pressure_thickness`, and `slmsk`): both take a **`mask over`** YAML option (`none` default, `land` zeros where `slmsk != 0`, `sea` zeros where `slmsk == 0`), mirroring the fv3-jedi `use_mask` option and its `seamask = slmsk == 0` rule
 
-All `EffectiveRadiusOf*_A` recipes output **microns**, not metres (their header doc comments still say "Output units: m").
+All `EffectiveRadiusOf*_A` recipes output **microns**, not metres.
 
 ### TL/AD Support
 
 Most temperature, pressure, density, and geopotential `_A` variants have TL/AD. Humidity and cloud recipes are generally NL-only. `RelativeHumidity_A` is notable for using Met Office saturation vapor pressure lookup tables (`src/mo/`) rather than simple formulas, with full TL/AD support. `AirPressureThickness_A` gained full TL/AD support in PR #370. `AirPressure_A`, `AirPressure_B`, and `AirPressureAtInterface_D` have full TL/AD (PR #356) — `AirPressure_A` is no longer NL-only Phillips. `AirTemperature_B` gained TL/AD in PR #417, linearizing `T = Tv / (1 + epsilon_star*q)` with `epsilon_star = 1/epsilon - 1` and declaring `trajectoryVars() = {virtual_temperature, water_vapor_mixing_ratio_wrt_moist_air}`, so the whole temperature family has TL/AD except `AirTemperature_C`.
 
-**Level ordering** (PR #370, extended in #356): recipes that depend on vertical orientation honor a `levels_are_top_down` config flag. It controls the pressure-thickness sign (so `AirPressureThickness_A` returns always-positive thickness either way), the surface-level index selected by the 10m wind recipes (`EastwardWindAt10m`/`NorthwardWindAt10m` pick `0` for bottom-up vs `nLevels-1` for top-down), the integration direction in `AirPressureAtInterface_B`, and the upper/lower level selection in `AirPressure_A`.
+**Level ordering** (PR #370, extended in #356): recipes that depend on vertical orientation honor a `levels_are_top_down` config flag. It controls the pressure-thickness sign (so `AirPressureThickness_A` returns always-positive thickness either way), the surface-level index selected by the 10m wind recipes (`EastwardWindAt10m`/`NorthwardWindAt10m` pick `0` for bottom-up vs `nLevels-1` for top-down), the integration direction in `AirPressureAtInterface_B`, the upper/lower level selection in `AirPressure_A`, and the surface interface and integration direction in `GeopotentialHeightLevels_B` (#430).
 
 ## Recipe Implementation Pattern
 
@@ -170,7 +176,7 @@ Key patterns:
 |-----------|---------|
 | `src/vader/` | Core: `vader.h/cc`, `RecipeBase.h/cc`, `DefaultCookbook.h`, `VaderParameters.h` |
 | `src/vader/recipes/` | Core recipe implementations (~50 headers + .cc files) |
-| `src/vader/betaNames_CRTMRecipes/` | ~58 recipes producing CRTM-convention variable names (PRs #332, #382), incl. a `GSI_Specific/` subfolder of NL-only GSI-convention surface and `_B` cloud recipes, and the GSW-gated SeaWater{,Potential}Temperature recipes (PR #208); several surface recipes have TL/AD; `RecipeMaker`-registered only, not in `DefaultCookbook.h` (see CRTM convention category) |
+| `src/vader/betaNames_CRTMRecipes/` | ~51 recipes producing CRTM-convention variable names (PRs #332, #382), incl. a `GSI_Specific/` subfolder of NL-only GSI-convention surface and `_B` cloud recipes, and the GSW-gated SeaWater{,Potential}Temperature recipes (PR #208); several surface recipes have TL/AD; `RecipeMaker`-registered only, not in `DefaultCookbook.h` (see CRTM convention category) |
 | `src/mo/` | Met Office integration: lookup tables (SVP), eval functions, constants, Fortran I/O |
 | `src/mo/recipes/` | Met Office-derived recipes (e.g., `DustBin{1,2}MassConcentration`, `Dust{Accumulation,Coarse}Mode{Mass,Number}Fraction`) |
 | `src/OceanConversions/` | GSW (Gibbs SeaWater) Fortran bindings for ocean recipes |

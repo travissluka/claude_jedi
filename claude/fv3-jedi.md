@@ -1,6 +1,6 @@
 # FV3-JEDI
 
-> Last updated against commit `f4d97384` (2026-11-09). Run `cd bundle/fv3-jedi && git log --oneline f4d97384..HEAD` to see what changed since.
+> Last updated against commit `df8de5fe` (2026-11-30). Run `cd bundle/fv3-jedi && git log --oneline df8de5fe..HEAD` to see what changed since.
 >
 > **Covers:** fv3jedi::Traits, fv3jedi::{Geometry,State,Increment,Model,LinearModel,VariableChange,LinearVariableChange,ModelBias,ModelData}, FV3_FORECAST_MODEL backends (GEOS/UFS/FV3CORE), cubed-sphere geometry, LAM support, FV3LM linear model, GFS/GEOS I/O backends, FV3-JEDI/FMS interop, opaque-handle Fortran pattern, VertRemap (lapse-rate vertical remap after horizontal interpolation).
 
@@ -27,6 +27,8 @@ Maps all oops abstract types to fv3jedi implementations:
 | LocalInterpolator | `oops::UnstructuredInterpolator` |
 | ObsLocalization | `ufo::ObsLocalization` |
 
+`Traits` also defines an empty `static void registerNorms() {}` (#1557).
+
 ## Source Layout (`src/fv3jedi/`)
 
 ### Geometry (`Geometry/`)
@@ -39,12 +41,16 @@ Geometry exposes `doVerticalRemapping()` for consumers (`State`, `IOStructuredGr
 ### State / Increment (`State/`, `Increment/`)
 Hold variables at a datetime via ATLAS FieldSet. State supports `read()`, `write()`, `analytic_init()` (DCMIP test cases). Increment provides linear algebra (`axpy`, `dot_product_with`, `schur_product_with`, `dirac`), serialization for MPI, and `getLocal`/`setLocal` for localization.
 
+oops EnKF interface (#1567): State has `addFields`, `removeFields`, `allReduceInPlace(const eckit::mpi::Comm&)`; Increment has `allReduceInPlace` and `schur_quotient_with(const Increment&)`. No `State(Variables, State)` ctor (#1564).
+
 When `geom.doVerticalRemapping()` is true, `State::changeResolution()` invokes `fv3jedi::VertRemap` after horizontal interpolation; this requires `surface_geopotential_height` to be present in the target geometry's fields.
 
 ### Fields & FieldMetadata (`Fields/`, `FieldMetadata/`)
 `FieldsMetadata` describes each field: long name, levels, data kind (R4/R8), tracer flag, units, mathematical space. `FieldsMetadataDefault.h` provides defaults for GEOS/GFS, including `ln_air_pressure` (full-levels; consumed by VertRemap via the Vader `LnAirPressure_A` recipe). PR #1523 added soil-analysis metadata fields (`soilt1-4`, `soill1-3`, `soilw1-4`, plus a `soil14` entry — likely meant `soill4`) and a 2m humidity field, now named `water_vapor_mixing_ratio_wrt_moist_air_at_2m` (units `kgkg-1`, #1560). The `soil14` typo is an on-disk long-name string that YAML/obs-op code must match verbatim.
 
-PR #1521 (sprint-branch rename) changed `geopotential_height_times_gravity_at_surface` → `geopotential_at_surface` and `f10m`/`wind_reduction_factor_at_10m` → `ratio_of_wind_at_surface_adjacent_layer_to_wind_at_10m`, propagated through `State.cc`, `Model2GeoVaLs`, and the GEOS/FV3LM Fortran call sites (`surface_geopotential_height`, used by VertRemap, is a distinct field and was not renamed). The same PR added duplicate physical-constant aliases in `Utilities/Constants.cc` for Vader-name compatibility (`standard_gravitational_acceleration`, `gas_constant_of_dry_air`, `ozone_mixing_ratio_conversion_factor` — same values as the existing `grav`/`rdry`/`constoz`, just alternate lookup keys).
+PR #1521 (sprint-branch rename) changed `geopotential_height_times_gravity_at_surface` → `geopotential_at_surface` and `f10m`/`wind_reduction_factor_at_10m` → the 10 m wind ratio (now `ratio_of_wind_at_10m_to_wind_at_surface_adjacent_layer`, #1573), propagated through `State.cc`, `Model2GeoVaLs`, and the GEOS/FV3LM Fortran call sites (`surface_geopotential_height`, used by VertRemap, is a distinct field and was not renamed). The same PR added duplicate physical-constant aliases in `Utilities/Constants.cc` for Vader-name compatibility (`standard_gravitational_acceleration`, `gas_constant_of_dry_air`, `ozone_mixing_ratio_conversion_factor` — same values as the existing `grav`/`rdry`/`constoz`, just alternate lookup keys).
+
+Near-surface winds (#1573): GEOS `u10m`/`v10m` are `eastward_wind_at_10m`/`northward_wind_at_10m`; GFS `u_srf`/`v_srf` (lowest model layer) are `eastward_wind_at_surface_adjacent_layer`/`northward_wind_at_surface_adjacent_layer`. Also `wind_speed_at_10m`, `wind_to_direction_at_10m`, and `ratio_of_wind_at_10m_to_wind_at_surface_adjacent_layer`.
 
 ### Model (`Model/`)
 `ModelWrapper` dispatches to concrete implementations via factory:
@@ -86,6 +92,10 @@ Config key: `filetype` in YAML (`fv3 restart`, `cube sphere history`, `structure
 FV3Restart regional single-tile path: `use_fms_lib: false` (single tile only) bypasses FMS and uses native parallel NetCDF, with `m_TwoPhaseScatterGather.f90` doing slab scatter/gather and `module_fv3lam_stats.f90` scanning level/type info. Keys (regional path only): `write into existing files` (reuse existing file metadata), `default output resolution` (`native`/`32bit`/`64bit`), `lustre stripe size` (bytes), `max io batch size` (slabs in flight, 0 = one per node) (#1514).
 
 `IOStructuredGrid` supports vertical remapping on write via `do vertical remapping: true` + `orography filename: <nc>`; it reads the target orography through a new `readStructuredFields()` NetCDF path and applies `VertRemap` before writing.
+
+`IOStructuredGrid` read mode (#1504) reads GDAS Gaussian-grid files and interpolates to the FV3 grid: `mode` (`read`/`write`, default `write`), `input filename` (required for read), optional `lon_min`/`lon_max`/`lat_min`/`lat_max` subset.
+
+`fv3jedi_io_fms2_mod.f90` carries a regional-IO fix (#1575).
 
 ### ErrorCovariance (`ErrorCovariance/`)
 Delegates to SABER for background error covariance.

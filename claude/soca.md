@@ -1,6 +1,6 @@
 # SOCA (Sea-ice, Ocean, and Coupled Assimilation)
 
-> Last updated against commit `fa9f5196` (2026-11-03). Run `cd bundle/soca && git log --oneline fa9f5196..HEAD` to see what changed since.
+> Last updated against commit `ce384e21` (2026-11-30). Run `cd bundle/soca && git log --oneline ce384e21..HEAD` to see what changed since.
 >
 > **Covers:** soca::Traits, soca::{Geometry,State,Increment,ModelOceanIceEmulator,LinearModelOceanIceEmulator,VariableChange}, ObsLocRossby, SABER SOCA blocks (BkgErrFilt, ParametricOceanStdDev, MLBalance), MOM6 restart format, Icepack sea-ice, `soca::PostProcessIce` + `soca::icephysics` CICE-restart postprocessing, `soca::incrqc::qcIncrement` increment QC, KEmul/IceEmul ML emulators, opaque-handle Fortran pattern (F90geom/F90flds/F90iter/F90model/F90bmat), `soca_io_mod` direct-netCDF reader/writer, `soca_write_jacobian_mod` balance-Jacobian dump.
 
@@ -29,6 +29,8 @@ Build/test quirks (FMS, GSL-lite, MOM6/Icepack externals, Torch/MLBalance) in `c
 | ModelAuxIncrement | `soca::ModelBiasIncrement` |
 | ModelAuxCovariance | `soca::ModelBiasCovariance` |
 | ModelData | `soca::ModelData` |
+
+`Traits` also defines an empty `static void registerNorms() {}` (#1270).
 
 ## Source Layout (`src/soca/`)
 
@@ -75,6 +77,8 @@ Manages the 3D ocean grid using ATLAS `NodeColumns` function space on a curvilin
 
 - **State**: read/write via `soca_io_mod` (direct netCDF; PE 0 `nf90_*` + `mpp_broadcast`/`mpp_gather`); FMS `register_restart_field` path removed. `rotate2north`/`rotate2grid` for wind rotation, `logtrans`/`expontrans` for log-space variables. `writeCice()` is the CICE update-mode writer (see I/O)
 - **Increment**: linear algebra (`axpy`, `dot_product_with`, `schur_product_with`), `getLocal`/`setLocal` via GeometryIterator, `diff` between states, `rmsByLevel`
+
+oops EnKF interface (#1275): `Fields::allReduceInPlace(const eckit::mpi::Comm&)` (shared by State and Increment); State has `addFields`, `removeFields`; Increment has `schur_quotient_with(const Increment&)`. No `State(Variables, State)` ctor (#1272).
 - **Serialization**: both support serialize/deserialize for MPI communication
 
 ### Model (`Model/OceanIceEmulator/`)
@@ -120,7 +124,7 @@ One entry point, `State postprocess(const State & analysis) const`:
 
 Returns an aggregate-ice State on the analysis geometry carrying what was actually written to the restart (post rebin, post freeboard, post clip). Ocean variables are never read or written.
 
-Config root is `postprocess ice:`. Required: `ncat`, `ice_lev`, `sno_lev`, `cice restart: {input, output}`, `itd: category bounds` (model-specific, length `ncat+1`; a mismatch with the receiving CICE binary silently yields a restart CICE rejects in `linear_itd`). Optional blocks `itd`, `snow`, `freeboard` (off by default), `thermo`, plus `analysis variables`, `min aice output`, `min new ice thickness`. Full schema with defaults and the per-cell algorithm: `src/soca/PostProcess/README.md`.
+Config root is `postprocess ice:`. Required: `ncat`, `ice_lev`, `sno_lev`, `cice restart: {input, output}`, `itd: category bounds` (model-specific, length `ncat+1`; a mismatch with the receiving CICE binary silently yields a restart CICE rejects in `linear_itd`). Optional blocks `itd`, `snow`, `freeboard` (off by default), `thermo`, plus `analysis variables`, `min aice output`, `min new ice thickness`. Growth guards (#1274): `clamp Tsfc` (on by default), `cap surface ice enthalpy` (off by default), `low concentration: {min background aice, max aice, max thickness}`, `concentration increment` (`keep thickness` default, or `keep volume`), `max new ice thickness` (default 5 m). `max sst for ice` (optional, unset = off) zeroes analysis aice where the surface ocean is warmer (#1279). Full schema with defaults and the per-cell algorithm: `src/soca/PostProcess/README.md`.
 
 `IcePhysics.h` holds the pure column helpers with no ATLAS/MPI/YAML dependencies: `adjustThicknessCategories` (ITD rebin solver), `enforceFreeboard`, `snowIceFreeboard`, `iceEnthalpyBL99`, `siceLayerCice4` (BZ99 salinity profile), `snowEnthalpy`, and `icephysics::Constants` (CICE5/CICE6 densities and thermo constants, deliberately not configurable).
 
@@ -209,11 +213,12 @@ PR #1244: `AnalysisPostproc`'s `set increment variables to zero` no longer requi
 - `coastal increment filter`
 - `stability check`
 - `state bounds` — now accepts **any** variable as a `[min, max]` pair (previously hardcoded to T/S and always required); bounds naming a non-increment variable are warned and ignored (typo catch), invalid pairs throw `eckit::UserError`; each enabled stage pre-validates its required increment/background variables (`sea_water_cell_thickness` always) before mutating anything, and clamp counts are MPI-reduced and logged per variable
+- `freezing point floor`: keeps open-water analysis temperature above freezing; keys `open water margin`, `min background excess`, `ice threshold`, `salinity coefficient`, `pressure coefficient` (#1279)
 
 No stage configured leaves the increment untouched (plus a warning). Full schema: `src/soca/Utils/incrqc/README.md`. Regression coverage: `testinput/ensanpproc_ensda.yml` exercises a bounds-only config.
 
 ## Tests
 
-15 test executables in `test/executables/` (Geometry, GeometryIterator, GetValues, State, Increment, LinearModel, VariableChange, ObsLocalization, IcePhysics, …). Test data in `test/Data/` (grids: 36×17×25 and 72×35×25, MOM6 restart format). Categories: variational DA (3dvar/3dhyb/4dvar), ensemble (letkf/getkf), forecasts, H(x), linear model, variable transforms, dirac diagnostics, ensemble utilities, ML balance training.
+15 test executables in `test/executables/` (Geometry, GeometryIterator, GetValues, State, Increment, LinearModel, VariableChange, ObsLocalization, IcePhysics, …). Test data in `test/Data/` (grids: 36×17×25 and 72×35×25, MOM6 restart format). Categories: variational DA (3dvar/3dhyb/4dvar), ensemble (letkf/getkf), forecasts, H(x), linear model, variable transforms, dirac diagnostics, ensemble utilities, ML balance training. `test_soca_getkf` carries label `ci_oneapi_disable` (MKL `?syevd` FPE under oneAPI, #1276); `soca_add_test` accepts `LABELS`.
 
-CICE-postprocessing tests: `soca2cice_new`, `soca2cice_new_freeboard`, `soca2cice_new_seed`, `soca2cice_new_bgfallback` all run `soca_postproc.x` on 2 PEs from `testinput/soca2cice_new*.yml`. `test_soca_icephysics` unit-tests the `IcePhysics` column helpers with no YAML/MPI/Geometry. `test_soca_postprocice_vs_soca2cice` (`test/postprocice_vs_soca2cice.sh`) diffs the legacy `Soca2Cice` restart against the `PostProcessIce` one, tolerating a bounded cell count (marginal-zone donor choice differs), and checks that unmodelled variables pass through byte-identically.
+CICE-postprocessing tests: `soca2cice_new`, `soca2cice_new_freeboard`, `soca2cice_new_seed`, `soca2cice_new_bgfallback`, `soca2cice_new_keepvolume` (`concentration increment: keep volume`) all run `soca_postproc.x` on 2 PEs from `testinput/soca2cice_new*.yml`. `test_soca_icephysics` unit-tests the `IcePhysics` column helpers with no YAML/MPI/Geometry. `test_soca_postprocice_vs_soca2cice` (`test/postprocice_vs_soca2cice.sh`) diffs the legacy `Soca2Cice` restart against the `PostProcessIce` one, tolerating a bounded cell count (marginal-zone donor choice differs), and checks that unmodelled variables pass through byte-identically.

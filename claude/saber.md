@@ -1,6 +1,6 @@
 # SABER (System for Atmospheric and Boundary Layer Error Representation)
 
-> Last updated against commit `2b2ec027` (2026-11-09). Run `cd bundle/saber && git log --oneline 2b2ec027..HEAD` to see what changed since.
+> Last updated against commit `942bc395` (2026-11-30). Run `cd bundle/saber && git log --oneline 942bc395..HEAD` to see what changed since.
 >
 > **Covers:** CentralBlockBase, CentralBlockWrapper, OuterBlockBase, BlockParametersBase, BlockChainBase/BlockChainFactory, ParametricBlockChain, EnsembleBlockChain (incl. scale-dependent localization), HybridBlockChain, OuterBlockChain, BUMP_NICAS, Diffusion/DiffusionImpl/DiffusionFilter, FastLAM, Bifourier (incl. BifourierCovarianceImpl/BifourierSpectralConverter/BifourierAnalyticalFilter/BifourierCovarianceSqrt), SpectralCovariance/Correlation/AnalyticalCorrelation, MGBF_Covariance, StdDev, GeographicalMask, ShadowLevels, VertLoc, DuplicateVariables, ID, GaussToCS, VaderBlock, TorchBalance, GSIBlockChain, QUENCH testbed, ErrorCovariance<MODEL>, ErrorCovarianceToolbox, ProcessPerts, Localization, multiply/multiplyAD/leftInverseMultiply/multiplySqrt/variance, direct/iterative calibration, dirac tests, CoupledErrorCovariance.
 
@@ -168,6 +168,8 @@ Other OOPS integration:
 
 Not a block — a pseudo-model for testing SABER blocks with any ATLAS grid. Implements minimal OOPS model types (Geometry, State, Increment, VariableChange) to enable running `ErrorCovarianceToolbox` and `ProcessPerts` without a real atmospheric model. Main executables: `quenchErrorCovarianceToolbox`, `quenchProcessPerts`, `quenchCoupledErrorCovarianceToolbox` (for testing the coupled covariance; uses `oops::TraitsCoupled<quench::Traits, quench::Traits>`), `quenchSubCommErrorCovarianceToolbox` (runs `ErrorCovarianceToolbox` on a subset of MPI ranks while leaving the remainder idle — exercises the parallel hybrid + `CommRedistributionRepository` paths, and simulates an IO-server-style rank layout). Enabled via `ENABLE_QUENCH` CMake option.
 
+Fields/Increment have `schur_quotient_with` and `allReduceInPlace(comm)`; State has `removeFields(vars)` (oops EnKF interface, #1369).
+
 ## Block Directory Reference
 
 ### `generic/` — Universal utility blocks (C++ only)
@@ -197,6 +199,8 @@ Key blocks:
 
 C++ wrappers: `BUMP.h`, `NICAS.h`, `type_bump.h`. Top-level `verbose` (bool, default true) turns BUMP log output off when false (#1348). Extensive configuration via `BUMPParameters.h` (~29KB) covering: general settings, I/O, drivers (correlation/localization/balance/moments/diagnostics), sampling, and output. The `drivers: write diagnostics in yaml` flag (default false, PR #1203) emits `<prefix>diag.yaml` with per-group ensemble correlation, localization, and hybrid-coefficient profiles.
 
+`type_com` halo exchanges switch from `Alltoallv` to `Isend`/`Irecv` with only the tasks that exchange data when the comm graph is sparse (>= half of (sender, receiver) pairs empty, decided once per com object); bitwise identical (#1372). NICAS files: `fname_nicas` split into `fname_nicas_in` (set by `overriding nicas file`, default `<prefix>nicas`) and `fname_nicas_out` (always `<prefix>nicas`) (#1367).
+
 BUMP's registry now uses the shared `oops::util::linkedList_i.f`/`linkedList_c.f` (`registry_t`) instead of its own bespoke `tools_linkedlist_{interface,implementation}.fypp` (deleted, PR #1277) — the same pattern GSI already used. `registry%init()` dropped its `f_comm` argument in the switch.
 
 `type_nicas_cmp.fypp` weight computation lists `isa` in the OpenMP `private` clause (PR #1282); omitting it raced across threads in multi-component NICAS. PR #1292 is a further internal performance rework of `type_nicas_cmp`/`type_bnda`/`type_geom`/`type_linop`/`type_samp` (cached neighbor candidates, split arc-validity checks, `balldata_pack_empty`, mask handling) — no YAML/namelist change.
@@ -215,7 +219,7 @@ BUMP's registry now uses the shared `oops::util::linkedList_i.f`/`linkedList_c.f
 | `BifourierCovarianceSqrt` | Square-root form of the covariance (outer block, new PR #1177) |
 | `BifourierSpectralConverter` | Cross-resolution spectral converter (outer block, new PR #1177) |
 
-Transform backends: `BifourierTransformFFTW`, `BifourierTransformECTRANS`.
+Transform backends: `BifourierTransformFFTW`, `BifourierTransformECTRANS`. `BifourierTransformBase` takes an optional `biperiodization` sub-parameter (`BiperiodizationImplParameters`), so AROME data can be biperiodized internally without a separate Biperiodization block (#1346).
 
 The biperiodization step's `inner partitioner` YAML key is **optional** (PR #1250): it is required only when the outer partitioner is `custom`; otherwise the function space and partition are copied from the outer grid (previously it defaulted to `checkerboard` and was always read).
 
@@ -250,14 +254,13 @@ vertical:
 | `SpectralAnalyticalFilter` | Analytical filter (legacy, being replaced by `SpectralAnalyticalCorrelation` + filter-as-chain) |
 | `SpectralAnalyticalCorrelation` | Analytical correlation central block (new, used with `OuterBlockChain` filter pattern) |
 | `GaussUVToGP` | Wind to geopotential |
-| `HydrostaticPressure` | Hydrostatic pressure transform |
 | `SqrtOfSpectralCovariance` / `SqrtOfSpectralCorrelation` | Square-root forms |
 
 ### `mgbf/`: Multigrid Beta Filter covariance (NOAA Fortran library + C++ wrapper)
 
 `MGBF_Covariance` central block (`MGBF_covariance`, PR #1227) wraps the bundled MGBF Fortran library (`mgbf_lib/`, builds `mgbflib`, linked into saber). Params: `mgbf namelist file`, `mgbf sdl and vdl init namelist file`, `debug print`. CMake `ENABLE_MGBF` (default ON) gates the library, the block, and the `mgbf` tests. Only test, `saber_dirac_mgbf_1` (4 MPI, QUENCH toolbox), carries the `ci_flake_disable` label.
 
-### `vader/` — VADER variable transformation integration (40+ files)
+### `vader/` — VADER variable transformation integration (~35 files)
 
 `VaderBlock` wraps VADER transformations. Implements physical variable conversions: air temperature, dry air density, geopotential↔hydrostatic pressure, hydrostatic balance, moisture control operators. `DefaultCookbook.h` defines the default transformation chain. PR #1244 added `DryMoistIncrOp` (`mo_dry_mio`) — converts dry-air ↔ moist-air-and-condensed-water mixing ratios (water vapor / cloud liquid / cloud ice), with full inverse + direct calibration; pairs with the filtering (`ResidualFields`) and updated `SuperMoistIncrOp`/`MoistureControl` changes in the same PR.
 
@@ -349,11 +352,8 @@ Outer blocks (used in `saber outer blocks: [{ saber block name: "<name>" }]`):
 | `square root of spectral correlation` | SqrtOfSpectralCorrelation | spectralb/ |
 | `gauss winds to geostrophic pressure` | GaussUVToGP | spectralb/ |
 | `gauss winds to geostrophic pressure with smv-interp` | GaussUVToGPWithSMV | spectralb/ |
-| `mo_hydrostatic_pressure` | HydrostaticPressure | spectralb/ |
 | `vader variable change` | VaderBlock | vader/ |
 | `mo_air_temperature` | AirTemperature | vader/ |
-| `mo_dry_air_density` | DryAirDensity | vader/ |
-| `mo_hydro_bal` | HydroBal | vader/ |
 | `mo_moistincrop` | MoistIncrOp | vader/ |
 | `mo_moisture_control` | MoistureControl | vader/ |
 | `mo_dry_mio` | DryMoistIncrOp | vader/ |

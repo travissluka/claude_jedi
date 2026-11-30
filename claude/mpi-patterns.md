@@ -10,8 +10,8 @@ JEDI uses a **two-dimensional MPI decomposition** with independent communicators
 
 ```
 Global MPI ranks
-  ├── commTime  — distributes time windows/sub-windows across ranks
-  └── commEns   — distributes ensemble members across ranks
+  ├── commTime : distributes time windows/sub-windows across ranks
+  └── commEns  : distributes ensemble members across ranks
 ```
 
 Each rank belongs to both communicators. Within each communicator, ranks share the same geometry (spatial domain decomposition is handled by the model via the geometry communicator).
@@ -27,11 +27,7 @@ for jm in 0..localmembers_-1:
   mymembers_[jm] = commEns.rank() * localmembers_ + jm
 ```
 
-**Constraint**: Both dimensions must divide evenly:
-```cpp
-ASSERT(nmembers % commEns.size() == 0);
-ASSERT(ntimes  % commTime.size() == 0);
-```
+**Constraint**: both dimensions must divide evenly (`nmembers % commEns.size() == 0`, `ntimes % commTime.size() == 0`); the `DataSetBase` constructor rejects anything else.
 
 ## IncrementSet / StateSet
 
@@ -44,7 +40,7 @@ dataset_[im * localtimes_ + it]   // Memory layout
 
 ### Common Operations
 
-**Ensemble mean** — local accumulation + allReduce across `commEns`:
+**Ensemble mean**: local accumulation + allReduce across `commEns`:
 ```cpp
 for each local time jt:
   for each local member jm:
@@ -53,7 +49,7 @@ for each local time jt:
   mean[jt] *= 1.0 / nmembers
 ```
 
-**Dot product** — local sum + sequential reductions:
+**Dot product**: local sum + sequential reductions:
 ```cpp
 double zz = 0.0;
 for jj in 0..size()-1:
@@ -62,7 +58,7 @@ commTime.allReduceInPlace(zz, SUM)   // Sum across time ranks
 commEns.allReduceInPlace(zz, SUM)    // Sum across ensemble ranks
 ```
 
-**Time boundary exchange** — point-to-point nearest-neighbor:
+**Time boundary exchange**: point-to-point nearest-neighbor:
 ```cpp
 // shift_forward: pass state from sub-window k to sub-window k+1
 send(data[last_time], to=rank+1)
@@ -86,14 +82,15 @@ Used by LocalEnsembleDA to collect all ensemble members locally for per-gridpoin
 
 ### IODA Distributions
 
-Observations are distributed across ranks via `Distribution` classes:
+Observations are distributed across ranks via `Distribution` classes (registered with `DistributionMaker` in `ioda/src/distribution/`):
 
 | Distribution | Pattern | Overlap | Use Case |
 |--------------|---------|---------|----------|
 | `RoundRobin` | `obs % nranks` | No | Default, simple |
-| `Nonoverlapping` | Nearest rank by lat/lon | No | Spatially balanced |
 | `Halo` | All within radius | Yes | Local DA methods |
 | `Atlas` | ATLAS mesh cells | No | ATLAS-based geometry |
+| `InefficientDistribution` | Every rank holds all obs | Full | Small problems, testing |
+| `Identity` | Whatever the parallel reader produced | No | Parallel input readers |
 
 ### Patch Ownership (Preventing Double-Counting)
 
@@ -151,7 +148,7 @@ innerGeometryData().comm()   // MPI communicator for spatial parallelism
 
 ### Hybrid parallel components
 
-`SaberHybridBlockChain` with `run in parallel: true` splits MPI ranks across components:
+`HybridBlockChain` with `run in parallel: true` splits MPI ranks across components:
 ```yaml
 parallel covariance relative cpu weight:
   - 0.5   # Component 0 gets 50% of ranks
@@ -182,4 +179,4 @@ Uses `redistributeToSubcommunicator()` / `gatherAndSumFromSubcommunicator()` for
 | Dot product | IncrementSet | `commTime` + `commEns` |
 | Gridpoint update | LocalEnsembleDA | Geometry comm |
 | Patch ownership | IODA Distribution | Obs comm |
-| Hybrid B split | SaberHybridBlockChain | Sub-communicators |
+| Hybrid B split | HybridBlockChain | Sub-communicators |

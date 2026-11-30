@@ -4,8 +4,6 @@
 >
 > **Covers:** MODEL template contract (Geometry/State/Increment/Model/LinearModel/VariableChange/LinearVariableChange/ErrorCovariance/ModelAux*/LocalInterpolator/ModelData), ufo::ObsTraits, GetValues<MODEL,OBS>, saber::ErrorCovariance<MODEL>, instantiateCovarFactory, instantiateObsFilterFactory, instantiateObsLocFactory, ATLAS as shared data layer, impact map (what-changes-affects-what), C++/Fortran interop patterns (ISO_C_BINDING / opaque-handle / ATLAS bridge), coupled DA, CRTM integration.
 
-How the JEDI repositories interact with each other. Read this to understand what changes in one repo may affect in others.
-
 ## The Two Template Parameters
 
 All JEDI algorithms in oops are templated on `MODEL` and `OBS`:
@@ -15,14 +13,14 @@ oops::Variational<fv3jedi::Traits, ufo::ObsTraits>
 oops::LocalEnsembleDA<mpas::Traits, ufo::ObsTraits>
 ```
 
-- **`MODEL`** is a Traits struct (defined in each model repo) bundling all model-specific types: Geometry, State, Increment, Model, LinearModel, VariableChange, ErrorCovariance, etc. It must also define `static void registerNorms()` (may be empty), called by `oops::instantiateNormFactory<MODEL>()` (#3413).
-- **`OBS`** is `ufo::ObsTraits` (defined in `ufo/src/ufo/ObsTraits.h`), bundling observation types from both UFO and IODA: `ioda::ObsSpace`, `ioda::ObsVector`, `ufo::ObsOperator`, `ufo::GeoVaLs`, `ufo::ObsFilters`, `ufo::ObsBias`, etc.
+- **`MODEL`** is a Traits struct (defined in each model repo) bundling all model-specific types: Geometry, State, Increment, Model, LinearModel, VariableChange, ErrorCovariance, etc. It must also define `static void registerNorms()` (may be empty), called by `oops::instantiateNormFactory<MODEL>()`.
+- **`OBS`** is `ufo::ObsTraits` (`ufo/src/ufo/ObsTraits.h`), bundling observation types from both UFO and IODA: `ioda::ObsSpace`, `ioda::ObsVector`, `ufo::ObsOperator`, `ufo::GeoVaLs`, `ufo::ObsFilters`, `ufo::ObsBias`, etc.
 
 ## What MODEL Must Implement
 
-oops `interface/` headers wrap the inner classes automatically — model repos only implement the inner types. Every implementation class needs `static const std::string classname()`.
+oops `interface/` headers wrap the inner classes automatically; model repos only implement the inner types. Every implementation class needs `static const std::string classname()`.
 
-### Geometry — `Geometry(const eckit::Configuration &, const eckit::mpi::Comm &)`
+### Geometry: `Geometry(const eckit::Configuration &, const eckit::mpi::Comm &)`
 
 | Method | Purpose |
 |--------|---------|
@@ -36,7 +34,7 @@ oops `interface/` headers wrap the inner classes automatically — model repos o
 
 ### State
 
-Required constructors: `(Geometry, Variables, DateTime)` (empty), `(Geometry, Configuration)` (read/analytic), `(Geometry, State)` (copy + resolution change), `(State)` (copy). No `(Variables, State)` ctor (#3446).
+Required constructors: `(Geometry, Variables, DateTime)` (empty), `(Geometry, Configuration)` (read/analytic), `(Geometry, State)` (copy + resolution change), `(State)` (copy).
 
 | Method | Purpose |
 |--------|---------|
@@ -46,8 +44,8 @@ Required constructors: `(Geometry, Variables, DateTime)` (empty), `(Geometry, Co
 | `accumul(double, const State &)` | `this += w * other` |
 | `toFieldSet(FieldSet &) const` / `fromFieldSet(const FieldSet &)` | **ATLAS bridge.** `toFieldSet` includes halo; `fromFieldSet` reads interior only. |
 | `serialSize()`, `serialize(vec)`, `deserialize(vec, i)` | Used in 4DEnVar, weak 4DVar, Block-Lanczos |
-| `addFields(Variables)`, `removeFields(Variables)` | Allocate zeroed new fields / drop existing ones (#3456) |
-| `allReduceInPlace(const eckit::mpi::Comm &)` | Sum across ensemble comm (#3456) |
+| `addFields(Variables)`, `removeFields(Variables)` | Allocate zeroed new fields / drop existing ones |
+| `allReduceInPlace(const eckit::mpi::Comm &)` | Sum across ensemble comm |
 
 ### Increment
 
@@ -60,20 +58,20 @@ Required constructors: `(Geometry, Variables, DateTime)` (zero), `(Geometry, Inc
 | `dirac(Configuration)` | Impulse response (SABER tests) |
 | `+=`, `-=`, `*=(double)`, `axpy(w, dx)` | Linear algebra |
 | `dot_product_with(Increment)`, `schur_product_with(Increment)` | Inner/Hadamard products |
-| `schur_quotient_with(Increment)` | Elementwise divide (#3456) |
-| `allReduceInPlace(const eckit::mpi::Comm &)` | Sum across ensemble comm (#3456) |
+| `schur_quotient_with(Increment)` | Elementwise divide |
+| `allReduceInPlace(const eckit::mpi::Comm &)` | Sum across ensemble comm |
 | `random()` | Randomize (tests) |
 | `accumul(double, const State &)` | `this += w * state` (WeightedDiff) |
-| `getLocal(GeometryIterator)` → `LocalIncrement`, `setLocal(LocalIncrement, GeometryIterator)` | Column access — **essential for LETKF/GETKF** |
+| `getLocal(GeometryIterator)` → `LocalIncrement`, `setLocal(LocalIncrement, GeometryIterator)` | Column access, **essential for LETKF/GETKF** |
 | `read/write/norm/variables/validTime/updateTime` | As State |
 | `toFieldSet/fromFieldSet` | ATLAS bridge |
 | `serialSize/serialize/deserialize` | Serialization support |
 
-### Model (Nonlinear) — `Model(Geometry, Configuration)`
+### Model (Nonlinear): `Model(Geometry, Configuration)`
 
 `initialize(State)`, `step(State, ModelAuxControl)`, `finalize(State)`, `timeResolution()`.
 
-### LinearModel (TLM/ADM) — `LinearModel(Geometry, Configuration)`
+### LinearModel (TLM/ADM): `LinearModel(Geometry, Configuration)`
 
 Required for 4DVar. TL runs forward; AD runs backward.
 
@@ -93,55 +91,51 @@ Forward iterator over gridpoints (LocalEnsembleDA). Methods: `operator==`, `oper
 - **Nonlinear**: `changeVar(State, Variables)`
 - **Linear**: `changeVarTraj(State, Variables)`, `changeVarTL`, `changeVarAD`
 
-No inverse methods (`changeVarInverse`/`changeVarInverseTL`/`changeVarInverseAD` removed in oops #3261). `ModelSpaceCovarianceBase::inverseMultiply` with a `linear variable change` now needs an explicit `inverse linear variable change:` YAML block (its input/output variables are overwritten from the forward change).
+The oops contract has no inverse methods. `ModelSpaceCovarianceBase::inverseMultiply` with a `linear variable change` needs an explicit `inverse linear variable change:` YAML block (its input/output variables are overwritten from the forward change).
 
-### ErrorCovariance — `Covariance(Geometry, Variables, Configuration, State, State)`
+### ErrorCovariance: `Covariance(Geometry, Variables, Configuration, State, State)`
 
-`randomize(Increment)`, `multiply(Increment, Increment)`, `inverseMultiply(Increment, Increment)`. Most model repos leave this as a stub — SABER registers `"SABER"` in the covariance factory instead.
+`randomize(Increment)`, `multiply(Increment, Increment)`, `inverseMultiply(Increment, Increment)`. Most model repos leave this as a stub; SABER registers `"SABER"` in the covariance factory instead.
 
 ### ModelAuxControl / ModelAuxIncrement / ModelAuxCovariance
 
 Auxiliary state for model bias/parameters; minimal stubs in most repos. ModelAuxIncrement supports full linear algebra + `diff(Control, Control)`.
 
-### ModelData — `ModelData(Geometry)`
+### ModelData: `ModelData(Geometry)`
 
-`modelData()` (metadata as config), `defaultVariables() const` (instance method as of oops#3244, 2026-04-30 — looks up defaults from the `Geometry`'s `FieldMetaData`; model-interface repos must implement `oops::Variables defaultVariables() const`, not the previous `static`).
+`modelData()` (metadata as config), `oops::Variables defaultVariables() const` (instance method, not `static`; looks up defaults from the `Geometry`'s `FieldMetaData`).
 
-### LocalInterpolator — `LocalInterpolator(Configuration, Geometry, lats, lons)`
+### LocalInterpolator: `LocalInterpolator(Configuration, Geometry, lats, lons)`
 
-`apply(Variables, State, mask, vec)`, `apply(Variables, Increment, mask, vec)`, `applyAD(Variables, Increment, mask, vec)`. `apply` must leave masked-out targets **untouched** in the buffer (not even a missing value): GetValues relies on this across time sub-windows. A non-generic `LocalInterpolator` (not derived from `atlasbase::Interpolator`) must also provide `static makeTargetPartitioner(const Geometry &)` returning an object with `int interpolatingTask(lat, lon) const` (generic ones get `oops::SourceProximityPartitioner` from `GeometryData`); GetValues uses it to scatter targets to source-grid tasks. Most repos use `oops::UnstructuredInterpolator` (generic ATLAS-based); pyiri-jedi uses custom interpolators for field-aligned geometry.
+`apply(Variables, State, mask, vec)`, `apply(Variables, Increment, mask, vec)`, `applyAD(Variables, Increment, mask, vec)`. `apply` must leave masked-out targets **untouched** in the buffer (not even a missing value): GetValues relies on this across time sub-windows. A non-generic `LocalInterpolator` (not derived from `atlasbase::Interpolator`) must also provide `static makeTargetPartitioner(const Geometry &)` returning an object with `int interpolatingTask(lat, lon) const` (generic ones get `oops::SourceProximityPartitioner` from `GeometryData`); GetValues uses it to scatter targets to source-grid tasks. Most repos (fv3-jedi, mpas-jedi, soca) use `oops::UnstructuredInterpolator`; pyiri-jedi uses custom interpolators for field-aligned geometry.
 
 ## How GetValues Bridges Model to Observations
 
 `oops::GetValues<MODEL, OBS>` (`oops/src/oops/base/GetValues.h`) is the critical bridge:
 
 1. Takes `Geometry<MODEL>` + `oops::Locations<OBS>` (obs locations from UFO)
-2. Creates `LocalInterpolator<MODEL>` instances per MPI task per sampling method
+2. Creates `LocalInterpolator<MODEL>` instances per MPI task per sampling method (`oops::Locations<OBS>` wraps one `ufo::SampledLocations` per sampling method; GetValues loops over them internally)
 3. During time-stepping, calls `process(State)` → interpolates model fields to obs locations
 4. Exchanges interpolated data across MPI ranks via `allToAll()`
 5. Populates `GeoVaLs<OBS>` (UFO's container for model data at obs locations)
 6. `ufo::ObsOperator::simulateObs(GeoVaLs)` then computes H(x)
 
-As of oops PR #3202 (2026-04-22), `oops::Locations<OBS>` wraps the list of `ufo::SampledLocations` (one per sampling method) and the loop over sampling methods moved *inside* GetValues. Previously, `Observer`/`ObserverTLAD` iterated sampling methods externally and constructed a `GetValues` per method. The obs-side `ufo::SampledLocations` type is unchanged; the change is purely in how oops constructs and drives the bridge.
-
-Inside GetValues, MPI buffer sizing/layout is `oops::ObsBufferDescriptor` and time-interpolation weighting is `oops::TimeInterpolationAccumulator` (oops #3398); both are MODEL/OBS-independent and unit-tested in `src/test/base/GetValuesUtils.h`, so edit and test them there.
-
-Both fv3-jedi and mpas-jedi use `oops::UnstructuredInterpolator` as their `LocalInterpolator`. pyiri-jedi implements custom interpolators for field-aligned geometry. soca uses the same pattern for ocean/ice observations.
+Inside GetValues, MPI buffer sizing/layout is `oops::ObsBufferDescriptor` and time-interpolation weighting is `oops::TimeInterpolationAccumulator`; both are MODEL/OBS-independent and unit-tested in `src/test/base/GetValuesUtils.h`, so edit and test them there.
 
 ## How SABER Provides Error Covariance to Any Model
 
 `saber::ErrorCovariance<MODEL>` (`saber/src/saber/oops/ErrorCovariance.h`):
 
-1. Inherits `oops::ModelSpaceCovarianceBase<MODEL>` — plugs into oops cost function as the B matrix
+1. Inherits `oops::ModelSpaceCovarianceBase<MODEL>`; plugs into oops cost function as the B matrix
 2. Converts `MODEL::Increment` → `atlas::FieldSet` using model-provided `toFieldSet()`
 3. Applies SABER block chain on ATLAS FieldSets (model-agnostic)
 4. Converts back via `fromFieldSet()`
 
-**This is why all model repos must implement `toFieldSet()`/`fromFieldSet()`** — it's the bridge to SABER.
+**This is why all model repos must implement `toFieldSet()`/`fromFieldSet()`**: it's the bridge to SABER.
 
 SABER also provides `Localization<MODEL>` for ensemble methods (same FieldSet conversion pattern).
 
-saber #1288 dropped the `Saber` class prefix (`SaberOuterBlockBase`→`OuterBlockBase`, `SaberCentralBlock`→`CentralBlockWrapper`, `Saber*Factory/Maker`→`*Factory/Maker`, headers renamed to match). Out-of-tree blocks (e.g. soca `SaberBlocks/`) must follow; `saber/tools/rename_classes.py` has the full mapping.
+SABER block base classes are `OuterBlockBase` / `CentralBlockBase` (wrapped by `CentralBlockWrapper`), registered through `OuterBlockMaker` / `CentralBlockMaker`. Out-of-tree blocks (e.g. soca `SaberBlocks/`) derive from these. Filter-type blocks (`NICASFilter`, `DiffusionFilter`, `SpectralAnalyticalCorrelation`) are central blocks run inside an `OuterBlockChain`; `DiffusionImpl` is the shared diffusion implementation.
 
 ## How UFO and IODA Split the OBS Contract
 
@@ -163,12 +157,11 @@ saber #1288 dropped the `Saber` class prefix (`SaberOuterBlockBase`→`OuterBloc
 
 **ioda** handles data I/O and storage. **ufo** handles physics (operators, filters, bias).
 
-`oops::ObsSpaceBase` is gone (oops #3441): `ioda::ObsSpace` and the qg/l95 toy ObsSpaces derive only from `util::Printable`, and every `OBS::ObsSpace` must provide `timeWindow()` (returning `util::TimeWindow`) itself; `oops::ObsSpace::windowStart()`/`windowEnd()` read it from there. Any `OBS::ObsSpace` must implement `redistribute(const eckit::Configuration &)`; `oops::ObsSpaces::redistribute` forwards each `obs space.redistribution:` subconfig when present.
+**OBS-side contract points that cost time:**
 
-**Two breaking contract changes on the OBS side** (oops #3358 / #3367, ufo #4278/#4298):
-
-- `simulateObs` takes its obs-aux argument **non-const**: `simulateObs(const GeoVaLs_ &, ObsVector_ &, ObsAuxControl_ & obsaux, const ObsDataInt_ &, ObsVector_ &, ObsDiags_ &)` in both `oops::ObsOperatorBase` and `oops::interface::ObsOperator`, mirrored by `ufo::ObsOperator::simulateObs(..., ObsBias &, ...)`. This lets an operator initialize bias coefficients while computing H(x) (the ufo VarBC cold start). Any out-of-tree `OBS::ObsOperator` must drop the `const`.
-- `oops::ObsSpaces<OBS>` is constructed from the **whole `observations:` section**, not the `observers:` list. The obs-space specs must sit under `observers:` (absent key → `eckit::UserError`), and keys directly under `observations:` act as per-obs-space defaults (`detail::applyObsSpaceDefaults`; first user is `obs data container: ObsGroup|OSDF`). Every driver or application that builds `ObsSpaces` (including model-repo mains such as ufo's `RunCRTM`) and every obs YAML must follow suit.
+- `OBS::ObsSpace` has no oops base class (`ioda::ObsSpace` and the toy ObsSpaces derive only from `util::Printable`). It must provide `timeWindow()` (returning `util::TimeWindow`), which `oops::ObsSpace::windowStart()`/`windowEnd()` read, and `redistribute(const eckit::Configuration &)`; `oops::ObsSpaces::redistribute` forwards each `obs space.redistribution:` subconfig when present.
+- `simulateObs` takes its obs-aux argument **non-const**: `simulateObs(const GeoVaLs_ &, ObsVector_ &, ObsAuxControl_ & obsaux, const ObsDataInt_ &, ObsVector_ &, ObsDiags_ &)` in both `oops::ObsOperatorBase` and `oops::interface::ObsOperator`, mirrored by `ufo::ObsOperator::simulateObs(..., ObsBias &, ...)`. This lets an operator initialize bias coefficients while computing H(x) (the ufo VarBC cold start). Any out-of-tree `OBS::ObsOperator` must match.
+- `oops::ObsSpaces<OBS>` is constructed from the **whole `observations:` section**, not the `observers:` list. The obs-space specs must sit under `observers:` (absent key → `eckit::UserError`), and keys directly under `observations:` act as per-obs-space defaults (`detail::applyObsSpaceDefaults`; keys listed in `oops.md`). Every driver that builds `ObsSpaces` (including mains such as ufo's `RunCRTM`) and every obs YAML must use this shape.
 
 ## How VADER Integrates with Model Variable Changes
 
@@ -201,15 +194,11 @@ oops::Variational<MODEL::Traits, ufo::ObsTraits> app;
 run.execute(app);
 ```
 
-The `instantiate*Factory` calls register static `Maker` objects that link YAML config names to concrete classes. This is why model mains are typically ~10 lines — all the work is in factory registration.
+The `instantiate*Factory` calls register static `Maker` objects that link YAML config names to concrete classes. This is why model mains are typically ~10 lines: all the work is in factory registration.
 
-**`saber::instantiateCovarFactory<MODEL>`** internally chains:
-1. `oops::instantiateCovarFactory<MODEL>()` — registers `ensemble`, `hybrid`, model-default covariances
-2. Registers `"SABER"` as a covariance model name → `saber::ErrorCovariance<MODEL>`
-3. `instantiateLocalizationFactory<MODEL>()` — registers SABER localization
-4. `instantiateBlockChainFactory<MODEL>()` — registers `parametric`, `ensemble`, `hybrid` chain types
+`saber::instantiateCovarFactory<MODEL>` chains `oops::instantiateCovarFactory<MODEL>()` (`ensemble`, `hybrid`, model-default covariances), registers `"SABER"` → `saber::ErrorCovariance<MODEL>`, then SABER localization and block-chain factories (full chain in `factory-pattern.md`).
 
-**`oops::instantiateNormFactory<MODEL>`** (called by `Variational` and `ControlPert` ctors) registers `Scalar` (`NormScalar`), then calls `MODEL::registerNorms()`. Model norms register `NormFactory<MODEL>` makers (ctor args `(Variables, Configuration, State)`) for `interface::Norm<MODEL,IMPL>`; used by `CostJcDFI` via its `norm:` sub-config (#3413).
+**`oops::instantiateNormFactory<MODEL>`** (called by `Variational` and `ControlPert` ctors) registers `Scalar` (`NormScalar`), then calls `MODEL::registerNorms()`. Model norms register `NormFactory<MODEL>` makers (ctor args `(Variables, Configuration, State)`) for `interface::Norm<MODEL,IMPL>`; used by `CostJcDFI` via its `norm:` sub-config.
 
 ## ATLAS as the Common Data Layer
 
@@ -264,7 +253,7 @@ Execution:
 | VADER recipe | No other repos need changes (auto-discovered via cookbook) |
 | ioda::ObsSpace API | ufo (uses ObsSpace in operators/filters), model repo tests (YAML obs configs) |
 | Model Geometry/State | Only that model repo; oops/saber/ufo are insulated by templates |
-| ATLAS FieldSet format | Potentially everything — it's the shared data layer |
+| ATLAS FieldSet format | Potentially everything (it's the shared data layer) |
 | YAML config schema | Tests in the affected repo; possibly downstream model repo tests |
 | CRTM coefficient files or API | ufo CRTM operators; all model repo radiance tests |
 | oops coupled types (GeometryCoupled, etc.) | coupling repo; soca+fv3-jedi coupled tests |
@@ -282,33 +271,12 @@ Three patterns used throughout JEDI:
 ## Coupled Data Assimilation
 
 The **coupling** repo enables atmosphere-ocean coupled DA using oops coupled types:
-- `oops::GeometryCoupled<fv3jedi::Traits, soca::Traits>` — manages two geometries
-- `oops::StateCoupled<fv3jedi::Traits, soca::Traits>` — holds both atmosphere and ocean states
-- `oops::AuxCoupledModel<fv3jedi::Traits, soca::Traits>` — coupled model bias
+- `oops::GeometryCoupled<fv3jedi::Traits, soca::Traits>` (two geometries)
+- `oops::StateCoupled<fv3jedi::Traits, soca::Traits>` (atmosphere and ocean states)
+- `oops::AuxCoupledModel<fv3jedi::Traits, soca::Traits>` (coupled model bias)
 
 This enables coupled 3DVar/4DVar, coupled forecasting, and coupled H(x) with a unified state spanning both atmosphere and ocean.
 
-## SOCA (Ocean Component)
-
-soca follows the same Traits pattern as fv3-jedi and mpas-jedi, interfacing with MOM6 ocean model and Icepack sea ice model. Key differences: uses `ModelOceanIceEmulator` as its Model type, includes ML-based balance operators (`MLBalance/`), and has SABER-specific balance blocks (`SaberBlocks/`).
-
 ## CRTM Integration
 
-CRTM (Community Radiative Transfer Model) provides satellite radiance simulation. UFO wraps it as observation operators: `ObsRadianceCRTM` (forward), `ObsRadianceCRTMTLAD` (TL/AD), `ObsAodCRTM` (aerosol optical depth). The UFO-side Fortran modules (`ufo_radiancecrtm_mod.F90`, `ufo_crtm_utils_mod.F90`) are substantial (~30-96KB each) and handle the mapping between JEDI GeoVaLs and CRTM atmospheric profiles.
-
-## IncrementEnsemble/StateEnsemble Retirement (March 2026)
-
-oops PR #3147 retired `IncrementEnsemble`, `IncrementEnsemble4D`, `StateEnsemble`, and `StateEnsemble4D`, replacing them with `IncrementSet` and `StateSet` (which extend `DataSetBase` and support both time and ensemble dimensions). This affected:
-- **pyiri-jedi** (PR #149): adapted `FieldsPyiri`, `StatePyiri`, and `ensemble_io.py` to use the new types
-- **Other model interfaces**: any model code that constructed or iterated over ensemble containers needs updating
-- The new classes use a unified `DataSetBase` pattern with `(timeIndex, ensIndex)` access
-
-## Filters as OuterBlockChain (March 2026)
-
-SABER PR #1159 refactored filter blocks so that localization/correlation filters are implemented as `OuterBlockChain` instances wrapping a central correlation block, rather than monolithic classes. New classes:
-- `NICASFilter` (central block wrapping NICAS as a filter chain)
-- `DiffusionFilter` (central block wrapping diffusion as a filter chain)
-- `SpectralAnalyticalCorrelation` (central block replacing the monolithic `SpectralAnalyticalFilter`)
-- `DiffusionImpl` extracted from `Diffusion` as shared implementation
-
-Cross-repo impact: **fv3-jedi** (PR #1439) and **mpas-jedi** updated their `ProcessPerts` and covariance test YAML configs to use the new filter block names and structure.
+CRTM (Community Radiative Transfer Model) provides satellite radiance simulation. UFO wraps it as observation operators: `ObsRadianceCRTM` (forward), `ObsRadianceCRTMTLAD` (TL/AD), `ObsAodCRTM` (aerosol optical depth). `ufo_radiancecrtm_mod.F90` / `ufo_crtm_utils_mod.F90` map GeoVaLs to CRTM atmospheric profiles.

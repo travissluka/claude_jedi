@@ -8,21 +8,21 @@ Type-safe YAML configuration system used across all JEDI repos. Located in `oops
 
 ```
 ParameterBase (abstract)
-├── Parameter<T>                          — optional with default value
-├── RequiredParameter<T>                  — mandatory, throws if missing
-├── OptionalParameter<T>                  — optional, no default (boost::optional)
-├── RequiredPolymorphicParameter<P, F>    — factory-dispatched, mandatory
-├── OptionalPolymorphicParameter<P, F>    — factory-dispatched, optional
-├── PolymorphicParameter<P, F>            — factory-dispatched with default
-├── ConfigurationParameter                — captures raw eckit::Configuration
-├── IgnoreOtherParameters                 — suppresses unknown-key errors
+├── Parameter<T>                         : optional with default value
+├── RequiredParameter<T>                 : mandatory, throws if missing
+├── OptionalParameter<T>                 : optional, no default (boost::optional)
+├── RequiredPolymorphicParameter<P, F>   : factory-dispatched, mandatory
+├── OptionalPolymorphicParameter<P, F>   : factory-dispatched, optional
+├── PolymorphicParameter<P, F>           : factory-dispatched with default
+├── ConfigurationParameter               : captures raw eckit::Configuration
+├── IgnoreOtherParameters                : suppresses unknown-key errors
 └── Parameters (abstract base for collections)
     └── [User-defined Parameters subclasses]
 ```
 
 ## Parameter Types
 
-### Parameter\<T\> — Optional with Default
+### Parameter\<T\>: Optional with Default
 
 ```cpp
 oops::Parameter<int> maxIterations{"max iterations", 100, this};
@@ -30,7 +30,7 @@ oops::Parameter<int> maxIterations{"max iterations", 100, this};
 // YAML: (key absent)          → value() returns 100
 ```
 
-### RequiredParameter\<T\> — Must Be Present
+### RequiredParameter\<T\>: Must Be Present
 
 ```cpp
 oops::RequiredParameter<std::string> fileName{"file name", this};
@@ -38,7 +38,7 @@ oops::RequiredParameter<std::string> fileName{"file name", this};
 // YAML: (key absent)          → throws eckit::BadParameter
 ```
 
-### OptionalParameter\<T\> — No Default
+### OptionalParameter\<T\>: No Default
 
 ```cpp
 oops::OptionalParameter<double> tolerance{"tolerance", this};
@@ -46,7 +46,7 @@ oops::OptionalParameter<double> tolerance{"tolerance", this};
 // YAML: (key absent)          → value() returns boost::none
 ```
 
-### RequiredPolymorphicParameter\<PARAMS, FACTORY\> — Factory Dispatch
+### RequiredPolymorphicParameter\<PARAMS, FACTORY\>: Factory Dispatch
 
 ```cpp
 oops::RequiredPolymorphicParameter<ObsOperatorParametersBase, ObsOperatorFactory>
@@ -57,7 +57,7 @@ oops::RequiredPolymorphicParameter<ObsOperatorParametersBase, ObsOperatorFactory
 //         params.obsOperator.id()     → returns "CRTM"
 ```
 
-### ConfigurationParameter — Raw Config Capture
+### ConfigurationParameter: Raw Config Capture
 
 ```cpp
 oops::ConfigurationParameter rawConfig{this};
@@ -65,7 +65,7 @@ oops::ConfigurationParameter rawConfig{this};
 // Useful for configuration passed through to other components
 ```
 
-### IgnoreOtherParameters — Allow Unknown Keys
+### IgnoreOtherParameters: Allow Unknown Keys
 
 ```cpp
 oops::IgnoreOtherParameters ignoreRest{this};
@@ -155,14 +155,14 @@ Available: `minItemsConstraint(n)`, `maxItemsConstraint(n)`, `nonEmptyConstraint
 
 `validateAndDeserialize()` first generates a JSON schema from all registered parameters and validates against it, then deserializes. Provides detailed error paths on failure.
 
-Schema validation is **off by default** — gated by the `VALIDATE_PARAMETERS` environment variable, read once at startup in `LibOOPS::initialise()` (`oops/util/LibOOPS.cc:121`) and consulted in `Parameters::validate()` (`oops/util/parameters/Parameters.cc:151`). When unset, `validate()` is a no-op and only the deserialize step runs.
+Schema validation is **off by default**: it is gated by the `VALIDATE_PARAMETERS` environment variable, read once in `LibOOPS::initialise()` (`oops/util/LibOOPS.cc`) and consulted in `Parameters::validate()` (`oops/util/parameters/Parameters.cc`). When unset, `validate()` is a no-op and only the deserialize step runs.
 
 CI behavior differs by site:
 
 - **UKMO CI** runs all tests with `VALIDATE_PARAMETERS=1`.
 - **JCSDA CI** does **not** set it globally; only the dedicated `oops_util_parameters` test enables it via `ENVIRONMENT VALIDATE_PARAMETERS=1` in `oops/src/CMakeLists.txt`.
 
-This asymmetry is the usual root cause of "tests pass on JCSDA, fail on UKMO" with parameter-related errors (unknown key, missing required, wrong type). Reproduce locally by exporting `VALIDATE_PARAMETERS=1` before running ctest. The user's `~/work/env.sh` exports it, so any shell with the JEDI env sourced is in UKMO-equivalent validation mode.
+This asymmetry is the usual root cause of "tests pass on JCSDA, fail on UKMO" with parameter-related errors (unknown key, missing required, wrong type). Reproduce locally by exporting `VALIDATE_PARAMETERS=1` before running ctest.
 
 ## Supported Types
 
@@ -214,10 +214,10 @@ When deserializing, `RequiredPolymorphicParameter` reads the type name from YAML
 | File | Purpose |
 |------|---------|
 | `Parameters.h` | Base class, deserialize/serialize/validate |
-| `Parameter.h` | `Parameter<T>` — optional with default |
-| `RequiredParameter.h` | `RequiredParameter<T>` — mandatory |
-| `OptionalParameter.h` | `OptionalParameter<T>` — optional, no default |
-| `RequiredPolymorphicParameter.h` | Factory-dispatched (required) |
+| `Parameter.h` | `Parameter<T>`: optional with default |
+| `RequiredParameter.h` | `RequiredParameter<T>`: mandatory |
+| `OptionalParameter.h` | `OptionalParameter<T>`: optional, no default |
+| `RequiredPolymorphicParameter.h` / `OptionalPolymorphicParameter.h` / `PolymorphicParameter.h` | Factory-dispatched (required / optional / with default) |
 | `PolymorphicParameterTraits.h` | Traits for polymorphic deserialization |
 | `ParameterTraits.h` | Type traits for scalar/collection serialization |
 | `NumericConstraints.h` | Min/max constraints |

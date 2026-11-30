@@ -6,7 +6,7 @@
 
 ## Overview
 
-Interface between JEDI and FV3-based models (GEOS, GFS, UFS). Supports global and LAM (Limited Area Model) domains on cubed-sphere geometry. Source at `bundle/fv3-jedi/`. Version 1.9.0. C++17/Fortran 2008.
+Interface between JEDI and FV3-based models (GEOS, GFS, UFS). Supports global and LAM (Limited Area Model) domains on cubed-sphere geometry. Source at `bundle/fv3-jedi/`. Version 1.12.0. C++17/Fortran 2008.
 
 Build/test quirks (FV3_FORECAST_MODEL, FV3_PRECISION, deps) in `claude/build-and-test.md`.
 
@@ -27,37 +27,38 @@ Maps all oops abstract types to fv3jedi implementations:
 | LocalInterpolator | `oops::UnstructuredInterpolator` |
 | ObsLocalization | `ufo::ObsLocalization` |
 
-`Traits` also defines an empty `static void registerNorms() {}` (#1557).
+`Traits` also defines an empty `static void registerNorms() {}`.
 
 ## Source Layout (`src/fv3jedi/`)
 
 ### Geometry (`Geometry/`)
 Manages cubed-sphere grid: dimensions (npx, npy, npz), ntiles (6 for global), vertical hybrid coordinates (ak/bk), FMS initialization. Fortran modules handle FV3 grid generation (`fv3_control.F90`, `fv3_grid_tools.F90`, `fv3_eta.F90`, `fv3_mp_mod.F90`).
 
-Key config: `akbk` file path, `layout` (MPI decomposition), `io_layout`, `field table`, `namelist`, `do vertical remapping` (bool, default false — enables lapse-rate vertical remap after horizontal interpolation in `State::changeResolution`).
-
-Geometry exposes `doVerticalRemapping()` for consumers (`State`, `IOStructuredGrid`) to query the flag.
+Key config: `akbk` file path, `layout` (MPI decomposition), `io_layout`, `field table`, `namelist`, `do vertical remapping` (bool, default false: enables lapse-rate vertical remap after horizontal interpolation in `State::changeResolution`; consumers query it via `Geometry::doVerticalRemapping()`).
 
 ### State / Increment (`State/`, `Increment/`)
 Hold variables at a datetime via ATLAS FieldSet. State supports `read()`, `write()`, `analytic_init()` (DCMIP test cases). Increment provides linear algebra (`axpy`, `dot_product_with`, `schur_product_with`, `dirac`), serialization for MPI, and `getLocal`/`setLocal` for localization.
 
-oops EnKF interface (#1567): State has `addFields`, `removeFields`, `allReduceInPlace(const eckit::mpi::Comm&)`; Increment has `allReduceInPlace` and `schur_quotient_with(const Increment&)`. No `State(Variables, State)` ctor (#1564).
+oops EnKF interface: State has `addFields`, `removeFields`, `allReduceInPlace(const eckit::mpi::Comm&)`; Increment has `allReduceInPlace` and `schur_quotient_with(const Increment&)`. There is no `State(Variables, State)` ctor.
 
-When `geom.doVerticalRemapping()` is true, `State::changeResolution()` invokes `fv3jedi::VertRemap` after horizontal interpolation; this requires `surface_geopotential_height` to be present in the target geometry's fields.
+With vertical remapping on, `State::changeResolution()` runs `VertRemap` after horizontal interpolation; it asserts `surface_geopotential_height` is present in the target geometry's fields.
 
 ### Fields & FieldMetadata (`Fields/`, `FieldMetadata/`)
-`FieldsMetadata` describes each field: long name, levels, data kind (R4/R8), tracer flag, units, mathematical space. `FieldsMetadataDefault.h` provides defaults for GEOS/GFS, including `ln_air_pressure` (full-levels; consumed by VertRemap via the Vader `LnAirPressure_A` recipe). PR #1523 added soil-analysis metadata fields (`soilt1-4`, `soill1-3`, `soilw1-4`, plus a `soil14` entry — likely meant `soill4`) and a 2m humidity field, now named `water_vapor_mixing_ratio_wrt_moist_air_at_2m` (units `kgkg-1`, #1560). The `soil14` typo is an on-disk long-name string that YAML/obs-op code must match verbatim.
+`FieldsMetadata` describes each field: long name, levels, data kind (R4/R8), tracer flag, units, mathematical space. `FieldsMetadataDefault.h` provides defaults for GEOS/GFS, including:
+- `ln_air_pressure` (full levels; consumed by VertRemap via the Vader `LnAirPressure_A` recipe)
+- soil-analysis fields `soilt1-4`, `soill1-3`, `soilw1-4`, plus a `soil14` entry (likely meant `soill4`). The `soil14` typo is an on-disk long-name string that YAML/obs-op code must match verbatim.
+- 2 m humidity `water_vapor_mixing_ratio_wrt_moist_air_at_2m` (units `kgkg-1`)
+- surface geopotential `geopotential_at_surface` (distinct from `surface_geopotential_height`, which VertRemap uses)
+- near-surface winds: GEOS `u10m`/`v10m` are `eastward_wind_at_10m`/`northward_wind_at_10m`; GFS `u_srf`/`v_srf` (lowest model layer) are `eastward_wind_at_surface_adjacent_layer`/`northward_wind_at_surface_adjacent_layer`. Also `wind_speed_at_10m`, `wind_to_direction_at_10m`, and `ratio_of_wind_at_10m_to_wind_at_surface_adjacent_layer`.
 
-PR #1521 (sprint-branch rename) changed `geopotential_height_times_gravity_at_surface` → `geopotential_at_surface` and `f10m`/`wind_reduction_factor_at_10m` → the 10 m wind ratio (now `ratio_of_wind_at_10m_to_wind_at_surface_adjacent_layer`, #1573), propagated through `State.cc`, `Model2GeoVaLs`, and the GEOS/FV3LM Fortran call sites (`surface_geopotential_height`, used by VertRemap, is a distinct field and was not renamed). The same PR added duplicate physical-constant aliases in `Utilities/Constants.cc` for Vader-name compatibility (`standard_gravitational_acceleration`, `gas_constant_of_dry_air`, `ozone_mixing_ratio_conversion_factor` — same values as the existing `grav`/`rdry`/`constoz`, just alternate lookup keys).
-
-Near-surface winds (#1573): GEOS `u10m`/`v10m` are `eastward_wind_at_10m`/`northward_wind_at_10m`; GFS `u_srf`/`v_srf` (lowest model layer) are `eastward_wind_at_surface_adjacent_layer`/`northward_wind_at_surface_adjacent_layer`. Also `wind_speed_at_10m`, `wind_to_direction_at_10m`, and `ratio_of_wind_at_10m_to_wind_at_surface_adjacent_layer`.
+`Utilities/Constants.cc` holds Vader-name aliases for physical constants (`standard_gravitational_acceleration`, `gas_constant_of_dry_air`, `ozone_mixing_ratio_conversion_factor`), same values as `grav`/`rdry`/`constoz`, just alternate lookup keys.
 
 ### Model (`Model/`)
 `ModelWrapper` dispatches to concrete implementations via factory:
-- **`ModelFV3LM`** — linearized FV3 dynamical core (from fv3-jedi-lm)
-- **`ModelGEOS`** — GEOS GCM integration
-- **`ModelUFS`** — UFS ATM coupling (ATM-only, ATMAERO, S2S)
-- **`ModelPseudo`** — identity/no-op (testing)
+- **`ModelFV3LM`**: linearized FV3 dynamical core (from fv3-jedi-lm)
+- **`ModelGEOS`**: GEOS GCM integration
+- **`ModelUFS`**: UFS ATM coupling (ATM-only, ATMAERO, S2S)
+- **`ModelPseudo`**: identity/no-op (testing)
 
 Interface: `initialize(State&)`, `step(State&, ModelBias&)`, `finalize(State&)`.
 
@@ -66,36 +67,34 @@ Interface: `initialize(State&)`, `step(State&, ModelBias&)`, `finalize(State&)`.
 
 ### Variable Changes (`VariableChange/`, `LinearVariableChange/`)
 `VariableChange` chains VADER with fv3jedi-specific transforms:
-- **Control2Analysis** — control variables → analysis variables
+- **Control2Analysis**: control variables → analysis variables
 - **Analysis2Control**: analysis variables → control variables (NL `VarChaA2C`, linear `LinVarChaA2C` in `LinearVariableChange/Control2Analysis/`)
-- **Model2GeoVaLs** — model grid → observation locations
+- **Model2GeoVaLs**: model grid → observation locations
 
-No `changeVarInverse*` methods: inverse transforms are separate named variable changes (#1498).
+There are no `changeVarInverse*` methods: inverse transforms are separate named variable changes.
 
-Fortran helper modules in `Utils/`: `pressure_variables_mod.f90`, `temperature_variables_mod.f90`, `moisture_variables_mod.f90`, `height_variables_mod.f90`, `wind_variables_mod.f90`, `surface_variables_mod.f90`.
+Fortran helper modules in `VariableChange/Utils/`: `pressure_variables_mod.f90`, `temperature_variables_mod.f90`, `moisture_variables_mod.f90`, `height_variables_mod.f90`, `wind_variables_mod.f90`, `surface_variables_mod.f90`.
 
 `VaderCookbook.h` registers the fv3-jedi Vader extensions (incl. the `ln_air_pressure` recipe path used by VertRemap).
 
-FEMPS (Finite Element Multigrid Pressure Solver) in `femps/` for geopotential calculation.
+FEMPS (Finite Element Multigrid Pressure Solver) in `VariableChange/femps/` for geopotential calculation.
 
 ### Vertical Remapping (`Utilities/fv3jedi_vertical_remap.{h,cc}`)
-`VertRemap` — 454-line reusable remap utility driven by Vader to build `ln_air_pressure` from source and target orography, then remaps fields with lapse-rate extrapolation (β = −6.5e-3 K/m, ε = 1e-9). Invoked by `State::changeResolution` and by `IOStructuredGrid` to account for orography changes after horizontal interpolation.
+`VertRemap` uses Vader to build `ln_air_pressure` from source and target orography, then remaps fields with lapse-rate extrapolation (β = −6.5e-3 K/m, ε = 1e-9). Invoked by `State::changeResolution` and by `IOStructuredGrid` to account for orography changes after horizontal interpolation.
 
 ### I/O System (`IO/`)
 `IOBase` abstract factory with three backends:
-- **FV3Restart** (`IOFms`) — FMS restart files (native FV3 format)
-- **CubeSphereHistory** — cube-sphere tile structure
-- **StructuredGrid** (`IOStructuredGrid`) — interpolated regular lat/lon via GlobalInterpolator
+- **FV3Restart** (`IOFms`): FMS restart files (native FV3 format)
+- **CubeSphereHistory**: cube-sphere tile structure
+- **StructuredGrid** (`IOStructuredGrid`, also registered as `auxgrid`): interpolated regular lat/lon via GlobalInterpolator
 
-Config key: `filetype` in YAML (`fv3 restart`, `cube sphere history`, `structured grid`).
+Config key: `filetype` in YAML (`fms restart`, `cube sphere history`, `structured grid`).
 
-FV3Restart regional single-tile path: `use_fms_lib: false` (single tile only) bypasses FMS and uses native parallel NetCDF, with `m_TwoPhaseScatterGather.f90` doing slab scatter/gather and `module_fv3lam_stats.f90` scanning level/type info. Keys (regional path only): `write into existing files` (reuse existing file metadata), `default output resolution` (`native`/`32bit`/`64bit`), `lustre stripe size` (bytes), `max io batch size` (slabs in flight, 0 = one per node) (#1514).
+FV3Restart regional single-tile path: `use_fms_lib: false` (single tile only) bypasses FMS and uses native parallel NetCDF, with `m_TwoPhaseScatterGather.f90` doing slab scatter/gather and `module_fv3lam_stats.f90` scanning level/type info. Keys (regional path only): `write into existing files` (reuse existing file metadata), `default output resolution` (`native`/`32bit`/`64bit`), `lustre stripe size` (bytes), `max io batch size` (slabs in flight, 0 = one per node).
 
-`IOStructuredGrid` supports vertical remapping on write via `do vertical remapping: true` + `orography filename: <nc>`; it reads the target orography through a new `readStructuredFields()` NetCDF path and applies `VertRemap` before writing.
+`IOStructuredGrid` supports vertical remapping on write via `do vertical remapping: true` + `orography filename: <nc>`; it reads the target orography via `readStructuredFields()` and applies `VertRemap` before writing.
 
-`IOStructuredGrid` read mode (#1504) reads GDAS Gaussian-grid files and interpolates to the FV3 grid: `mode` (`read`/`write`, default `write`), `input filename` (required for read), optional `lon_min`/`lon_max`/`lat_min`/`lat_max` subset.
-
-`fv3jedi_io_fms2_mod.f90` carries a regional-IO fix (#1575).
+`IOStructuredGrid` read mode reads GDAS Gaussian-grid files and interpolates to the FV3 grid: `mode` (`read`/`write`, default `write`), `input filename` (required for read), optional `lon_min`/`lon_max`/`lat_min`/`lat_max` subset.
 
 ### ErrorCovariance (`ErrorCovariance/`)
 Delegates to SABER for background error covariance.
@@ -121,9 +120,9 @@ GSIbec configs (`gsi static covariance`) need `geopotential_at_surface` in the a
 ## Linear Model Package (fv3-jedi-lm)
 
 Separate repo at `bundle/fv3-jedi-lm/`. Provides linearized FV3 dynamical core and physics:
-- `src/dynamics/atmos_cubed_sphere/model_tlmadm/` — TL/AD of FV3 dynamics
-- `src/physics/` — linearized moist, GWD, radiation, turbulence physics
-- `src/utils/tapenade/` — automatic differentiation utilities
+- `src/dynamics/atmos_cubed_sphere/model_tlmadm/`: TL/AD of FV3 dynamics
+- `src/physics/`: linearized moist, GWD, radiation, turbulence physics
+- `src/utils/tapenade/`: automatic differentiation utilities
 
 ## Fortran vs C++ Split
 

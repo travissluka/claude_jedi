@@ -2,82 +2,78 @@
 
 > **Covers:** Factory<T> base template (`oops/util/Factory.h`), Maker<T> registration idiom, static-initialization registration, `instantiate*Factory.h` headers, variadic-arg maker signatures, chained factory registration across repos, adding a new factory entry, debugging "not in factory" errors.
 
-All JEDI repos use a consistent factory pattern for runtime component selection from YAML configuration. Components are registered by string name and instantiated based on YAML `name:` keys.
+All JEDI repos use a consistent factory pattern for runtime component selection from YAML configuration. Components are registered by string name and instantiated based on a YAML key (usually `name:`).
 
 ## Core Mechanism
 
-Two-class design: **Factory** (registry + dispatch) and **Maker** (instantiation).
+Two-class design: **Factory** (registry + dispatch) and **Maker** (instantiation). Most factories are hand-written per base class (`ModelFactory`/`ModelMaker` in `oops/base/ModelBase.h`, `CovarianceFactory`/`CovarMaker`, `FilterFactory`/`FilterMaker`, ...), all following this shape:
 
 ```cpp
-// Factory base class — manages registry
 template <typename MODEL>
 class ModelFactory {
   static std::map<std::string, ModelFactory<MODEL>*> & getMakers() {
-    static std::map<std::string, ModelFactory<MODEL>*> makers_;  // Singleton
+    static std::map<std::string, ModelFactory<MODEL>*> makers_;  // function-local singleton
     return makers_;
   }
  protected:
-  explicit ModelFactory(const std::string & name) {
-    getMakers()[name] = this;  // Register on construction
-  }
+  explicit ModelFactory(const std::string & name) { getMakers()[name] = this; }
  public:
-  static ModelBase<MODEL> * create(const Geometry_ & geom,
-                                    const eckit::Configuration & config) {
-    const std::string id = config.getString("name");  // Read type from YAML
-    auto it = getMakers().find(id);
-    if (it == getMakers().end()) throw std::runtime_error(id + " not in factory");
-    return it->second->make(geom, config);
-  }
+  static ModelBase<MODEL> * create(const Geometry_ &, const eckit::Configuration & config);
+  // create(): reads config.getString("name"), looks it up, calls make(); throws if absent
   virtual ModelBase<MODEL> * make(const Geometry_ &, const eckit::Configuration &) = 0;
 };
 
-// Maker template — instantiates concrete type T
 template <class MODEL, class T>
 class ModelMaker : public ModelFactory<MODEL> {
-  explicit ModelMaker(const std::string & name) : ModelFactory<MODEL>(name) {}
-  ModelBase<MODEL> * make(const Geometry_ & geom,
-                           const eckit::Configuration & config) override {
+  ModelBase<MODEL> * make(const Geometry_ & geom, const eckit::Configuration & config) override {
     return new T(geom, config);
   }
+ public:
+  explicit ModelMaker(const std::string & name) : ModelFactory<MODEL>(name) {}
 };
+```
+
+### Generic `util::Factory`
+
+`oops/util/Factory.h` provides a reusable variadic version, `util::Factory<BaseClass, MakerArgs...>` with `FactoryMaker<BaseClass, Derived, MakerArgs...>` (aliased as `Factory::Maker<Derived>`). It aborts on duplicate registration and on unknown names. Used for newer factories (e.g. `oops/base/NormBase.h`):
+
+```cpp
+using StateFactory = util::Factory<State, const Geometry &, const Variables &>;
+static StateFactory::Maker<MyDerivedState> maker_("my-derived");
+std::unique_ptr<State> s(StateFactory::create("my-derived", geom, vars));
 ```
 
 ## Registration
 
-A single static line in the `.cc` file of a concrete class:
+A single static Maker object registers a type. The Maker constructor calls the Factory constructor, which inserts `this` into the static map under the given key. Example from `oops/generic/instantiateModelFactory.h`:
 
 ```cpp
-static ModelMaker<fv3jedi::Traits, ModelFV3LM> maker_("FV3LM");
+static ModelMaker<MODEL, IdentityModel<MODEL>> makerIdentityModel_("Identity");
 ```
 
-This:
-1. Constructs a `ModelMaker<Traits, ModelFV3LM>` object
-2. Constructor calls `ModelFactory("FV3LM")`
-3. Factory constructor registers `this` in the static map under key `"FV3LM"`
+Model repos with several models keep a second, repo-internal factory behind one oops-level entry: `instantiateModelFactory` registers `interface::Model<MODEL>` under every name in `MODEL::Model::names()`, and fv3-jedi's `ModelWrapper` then dispatches through `fv3jedi::ModelFactory` (`static ModelMaker<ModelFV3LM> makerfv3jedilm_("FV3LM");` in `ModelFV3LM.cc`).
 
 ## YAML Dispatch
 
 ```yaml
 model:
-  name: FV3LM    # ← looked up in factory map
+  name: FV3LM    # looked up in factory map
   tstep: PT1H
 ```
 
-→ `ModelFactory::create(geom, config)` reads `"FV3LM"`, finds the Maker, calls `make()`, which calls `new ModelFV3LM(geom, config)`.
+`ModelFactory::create(geom, config)` reads `"FV3LM"`, finds the Maker, calls `make()`, which constructs the concrete class.
 
-## Parameters-Based Factories (Modern)
+## Parameters-Based Factories
 
-Newer factories use strongly-typed Parameters instead of raw Configuration:
+Many factories (UFO obs operators and filters, SABER blocks) use strongly-typed Parameters instead of raw Configuration. The Maker casts to the concrete `T::Parameters_` and exposes `makeParameters()`:
 
 ```cpp
 template <class T>
 class ObsOperatorMaker : public ObsOperatorFactory {
   typedef typename T::Parameters_ Parameters_;
-
   ObsOperatorBase * make(const ioda::ObsSpace & odb,
-                          const ObsOperatorParametersBase & params) override {
-    const auto & typed = dynamic_cast<const Parameters_&>(params);
-    return new T(odb, typed);
+                         const ObsOperatorParametersBase & params) override {
+    return new T(odb, dynamic_cast<const Parameters_&>(params));
   }
   std::unique_ptr<ObsOperatorParametersBase> makeParameters() const override {
     return std::make_unique<Parameters_>();
@@ -85,168 +81,136 @@ class ObsOperatorMaker : public ObsOperatorFactory {
 };
 ```
 
-The factory can also create the correct Parameters subclass via `createParameters(name)`, enabling polymorphic deserialization.
+The factory's static `createParameters(name)` creates the right Parameters subclass, enabling polymorphic deserialization (see `parameters-system.md`, Factory Integration).
 
 ## instantiate\*Factory Pattern
 
-**Problem**: C++ static initialization order is undefined across translation units. A Maker in one `.cc` might try to register before the Factory's static map exists.
+**Problem**: C++ static initialization order is undefined across translation units, and static Makers in a library `.cc` may never be linked in.
 
-**Solution**: `instantiate*Factory()` functions defer Maker creation:
+**Solution**: `instantiate*Factory<MODEL>()` functions hold function-local `static` Makers, created exactly once at a well-defined time when the function is called:
 
 ```cpp
 // oops/src/oops/base/instantiateCovarFactory.h
 template <typename MODEL> void instantiateCovarFactory() {
-  static CovarMaker<MODEL, EnsembleCovariance<MODEL>> makerEns_("ensemble");
-  static CovarMaker<MODEL, HybridCovariance<MODEL>>   makerHyb_("hybrid");
-  static CovarMaker<MODEL, ErrorCovariance<MODEL>>     makerMod_(MODEL::nameCovar());
+  static CovarMaker<MODEL, EnsembleCovariance<MODEL>> makerEnsemble_("ensemble");
+  static CovarMaker<MODEL, HybridCovariance<MODEL>>   makerHybrid_("hybrid");
+  static CovarMaker<MODEL, ErrorCovariance<MODEL>>    makerModel_(MODEL::nameCovar());
 }
 ```
 
-The `static` keyword inside the function ensures each Maker is created exactly once, at a well-defined time.
+Each instantiation is per MODEL type: `instantiateCovarFactory<fv3jedi::Traits>()` and `instantiateCovarFactory<soca::Traits>()` populate separate factory maps, so names never collide between models.
 
 ### Factory Chaining
 
-Libraries chain their factory registrations:
+Libraries chain registrations downward:
 
 ```cpp
 // saber/src/saber/oops/instantiateCovarFactory.h
 template <typename MODEL> void instantiateCovarFactory() {
-  oops::instantiateCovarFactory<MODEL>();         // Register oops covariances
+  oops::instantiateCovarFactory<MODEL>();
   static oops::CovarMaker<MODEL, ErrorCovariance<MODEL>> makerSABER_("SABER");
-  instantiateLocalizationFactory<MODEL>();         // Register localizations
-  instantiateBlockChainFactory<MODEL>();           // Register block chains
+  instantiateLocalizationFactory<MODEL>();
+  instantiateBlockChainFactory<MODEL>();
 }
 ```
 
 ### Executable Registration
 
-Executables trigger the chain by template instantiation:
+Executables trigger the chain before building the application (`fv3-jedi/src/mains/fv3jediVar.cc`):
 
 ```cpp
-// fv3-jedi/src/mains/fv3jediVar.cc
-int main(int argc, char ** argv) {
-  oops::Run run(argc, argv);
-  saber::instantiateCovarFactory<fv3jedi::Traits>();  // Chains all factories
-  ufo::instantiateObsFilterFactory();
-  oops::Variational<fv3jedi::Traits, ufo::ObsTraits> var;
-  return run.execute(var);
-}
+oops::Run run(argc, argv);
+saber::instantiateCovarFactory<fv3jedi::Traits>();
+ufo::instantiateObsFilterFactory();
+oops::Variational<fv3jedi::Traits, ufo::ObsTraits> var;
+return run.execute(var);
 ```
 
 ## Factories Across Repos
 
-### oops factories
+### oops
 
 | Factory | Registered Types | YAML Key |
 |---------|-----------------|----------|
-| `CovarFactory<MODEL>` | `"ensemble"`, `"hybrid"`, `MODEL::nameCovar()` | `covariance model:` |
-| `ModelFactory<MODEL>` | Model-specific (e.g., `"FV3LM"`, `"Identity"`) | `name:` |
-| `LinearModelFactory<MODEL>` | Model-specific | `name:` |
-| `LocalizationFactory<MODEL>` | `"BUMP"`, `"ID"`, etc. | `localization method:` |
+| `CovarianceFactory<MODEL>` | `"ensemble"`, `"hybrid"`, `MODEL::nameCovar()`, `"SABER"` (from saber) | `covariance model:` |
+| `ModelFactory<MODEL>` | `"Identity"`, `"PseudoModel"`, `MODEL::Model::names()` | `name:` |
+| `LinearModelFactory<MODEL>` | `"Identity"`, `"HTLM"`, model-specific | `name:` |
+| `LocalizationFactory<MODEL>` | model-specific (e.g. `"QG"`), `"SABER"` (from saber) | `localization method:` |
 
-### SABER factories
+### SABER
 
 | Factory | Registered Types | YAML Key |
 |---------|-----------------|----------|
-| `OuterBlockFactory` | `"StdDev"`, `"BUMP_NICAS"`, `"Diffusion"`, `"SOCABkgErrFilt"`, etc. | `saber block name:` |
-| `CentralBlockFactory` | `"BUMP_NICAS"`, `"spectral covariance"`, etc. | `saber block name:` |
-| `BlockChainFactory<MODEL>` | `"ensemble"`, `"hybrid"`, `"parametric"` | `covariance model:` |
+| `OuterBlockFactory` | `"StdDev"`, `"diffusion filter"`, `"SOCABkgErrFilt"` (soca), etc. | `saber block name:` |
+| `CentralBlockFactory` | `"BUMP_NICAS"`, `"diffusion"`, `"spectral covariance"`, `"ID"`, etc. | `saber block name:` |
+| `BlockChainFactory<MODEL>` | `"ensemble"`, `"hybrid"`, `"parametric"`, `"gsi hybrid covariance"` (with GSIBEC) | `covariance model:` |
 
-### UFO factories
+### UFO
 
 | Factory | Registered Types | YAML Key |
 |---------|-----------------|----------|
 | `ObsOperatorFactory` | `"CRTM"`, `"Identity"`, `"Composite"`, `"VertInterp"`, etc. | `name:` |
 | `FilterFactory` | `"Background Check"`, `"Bounds Check"`, `"Domain Check"`, etc. (100+) | `filter:` |
-| `ObsLocalizationFactory` | `"Horizontal Gaspari-Cohn"`, `"Horizontal SOAR"`, `"Rossby"`, etc. | `localization method:` |
+| `ObsLocalizationFactory<ITERATOR>` | `"Horizontal Gaspari-Cohn"`, `"Horizontal SOAR"`, `"Horizontal Box car"`, `"Vertical localization"`, `"3D Gaspari-Cohn"`; `"Rossby"` (soca) | `localization method:` |
 
-### Model repo factories
-
-Each model repo defines its own VariableChange and LinearVariableChange factories:
+### Model repos
 
 | Repo | Factory | Registered Types |
 |------|---------|-----------------|
-| fv3-jedi | `VariableChangeFactory` | `"Model2GeoVaLs"`, `"default"`, `"Control2Analysis"` |
+| fv3-jedi | `VariableChangeFactory` | `"Model2GeoVaLs"`, `"default"`, `"Control2Analysis"`, `"Analysis2Control"` |
+| fv3-jedi | `LinearVariableChangeFactory` | `"Model2GeoVaLs"`, `"default"`, `"Control2Analysis"`, `"Analysis2Control"` |
 | soca | `VariableChangeFactory` | `"Model2GeoVaLs"`, `"Model2Ana"`, `"Soca2Cice"` |
 | soca | `LinearVariableChangeFactory` | `"Balance"`, `"LinearModel2GeoVaLs"` |
 
 ## Adding a New Component
 
-### Step 1: Define Parameters (if using Parameters-based factory)
-
-```cpp
-class MyFilterParameters : public FilterParametersBase {
-  OOPS_CONCRETE_PARAMETERS(MyFilterParameters, FilterParametersBase)
- public:
-  oops::Parameter<double> threshold{"threshold", 3.0, this};
-};
-```
-
-### Step 2: Implement the class
-
-```cpp
-class MyFilter : public FilterBase {
- public:
-  typedef MyFilterParameters Parameters_;
-  static const std::string classname() { return "ufo::MyFilter"; }
-
-  MyFilter(ioda::ObsSpace &, const Parameters_ &,
-           std::shared_ptr<ioda::ObsDataVector<int>>,
-           std::shared_ptr<ioda::ObsDataVector<float>>);
-
- private:
-  void applyFilter(const std::vector<bool> &, const Variables &,
-                   std::vector<std::vector<bool>> &) const override;
-  int qcFlag() const override { return QCflags::fguess; }
-};
-```
-
-### Step 3: Register in the factory
-
-```cpp
-// In MyFilter.cc or in instantiateObsFilterFactory.h
-static FilterMaker<MyFilter> maker_("My Filter");
-```
-
-### Step 4: Use in YAML
-
-```yaml
-obs filters:
-  - filter: My Filter
-    threshold: 5.0
-```
+1. **Parameters** (Parameters-based factories):
+   ```cpp
+   class MyFilterParameters : public FilterParametersBase {
+     OOPS_CONCRETE_PARAMETERS(MyFilterParameters, FilterParametersBase)
+    public:
+     oops::Parameter<double> threshold{"threshold", 3.0, this};
+   };
+   ```
+2. **Class**: derive from the factory's base (`FilterBase`), add `typedef MyFilterParameters Parameters_;` and a constructor taking the typed Parameters, implement the virtuals (`applyFilter`, `qcFlag`).
+3. **Register**: `static FilterMaker<MyFilter> maker_("My Filter");` in the class `.cc` or in the repo's `instantiate*Factory.h` (UFO filters register in `instantiateObsFilterFactory.h`).
+4. **Use** in YAML:
+   ```yaml
+   obs filters:
+     - filter: My Filter
+       threshold: 5.0
+   ```
 
 ## Debugging Factory Errors
 
-**"X does not exist in Y factory"**: The Maker for type `X` was never registered. Check:
-1. Is the `.cc` file with `static *Maker` linked into the executable?
-2. Is `instantiate*Factory()` called before the factory is used?
-3. Is the string name spelled correctly (case-sensitive)?
+**"X does not exist in ... factory"**: the Maker for `X` was never registered. Check:
+1. Is the `.cc` file with the `static *Maker` linked into the executable?
+2. Is the right `instantiate*Factory()` called (for the right MODEL) before the factory is used?
+3. Is the string spelled correctly (case-sensitive)?
 
-Some factories print available types on error:
+Some factories (e.g. oops `LocalizationFactory`) log the registered names before throwing:
 ```
 SomeType does not exist in localization factory.
-Localization Factory has 3 elements:
-A Horizontal Gaspari-Cohn Localization
-A Horizontal SOAR Localization
-A Rossby Localization
+Obs Localization Factory has 2 elements:
+A QG Localization
+A SABER Localization
 ```
-
-## Template Specialization per MODEL
-
-Each `instantiate*Factory<MODEL>()` creates Makers for that specific MODEL type. `instantiateCovarFactory<fv3jedi::Traits>()` and `instantiateCovarFactory<soca::Traits>()` populate separate factory maps — no name conflicts between models.
 
 ## Key Files
 
 | File | Content |
 |------|---------|
+| `oops/util/Factory.h` | Generic `util::Factory` / `FactoryMaker` |
 | `oops/base/ModelBase.h` | Model factory + maker |
+| `oops/generic/instantiateModelFactory.h` | Model registration |
 | `oops/base/ModelSpaceCovarianceBase.h` | Covariance factory |
-| `oops/generic/LocalizationBase.h` | Localization factory |
 | `oops/base/instantiateCovarFactory.h` | Covariance registration |
+| `oops/generic/LocalizationBase.h` | Localization factory |
 | `ufo/ObsOperatorBase.h` | Obs operator factory |
 | `ufo/ObsFilterBase.h` | Filter factory |
 | `ufo/instantiateObsFilterFactory.h` | 100+ filter registrations |
+| `ufo/instantiateObsLocFactory.h` | Obs localization registrations |
 | `saber/blocks/OuterBlockBase.h` | SABER outer block factory |
 | `saber/blocks/CentralBlockBase.h` | SABER central block factory |
+| `saber/blocks/instantiateBlockChainFactory.h` | SABER block chain registrations |
 | `saber/oops/instantiateCovarFactory.h` | SABER covariance chaining |

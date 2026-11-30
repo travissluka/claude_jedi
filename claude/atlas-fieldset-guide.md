@@ -2,7 +2,7 @@
 
 > **Covers:** atlas::FieldSet, atlas::Field, atlas::FunctionSpace (StructuredColumns, NodeColumns, PointCloud), oops::FieldSet3D/4D wrappers, MODEL::State::toFieldSet / fromFieldSet (halo rules), metadata conventions, shallow vs deep copy, memory sharing with Fortran via ATLAS Fortran API.
 
-How `atlas::FieldSet` bridges model repos, SABER, and VADER in JEDI. FieldSet is the universal data exchange format — model repos populate them, SABER/VADER operate on them in-place.
+How `atlas::FieldSet` bridges model repos, SABER, and VADER in JEDI. FieldSet is the universal data exchange format: model repos populate them, SABER/VADER operate on them in-place.
 
 ## Data Flow
 
@@ -39,7 +39,7 @@ SOCA's `Fields` base class holds `atlas::FieldSet fieldSet_` as a member:
 // soca/src/soca/Fields/Fields.cc
 void Fields::toFieldSet(atlas::FieldSet & fset) const {
   fset.clear();
-  util::shareFields(fieldSet_, fset);  // Shallow copy — shares data pointers
+  util::shareFields(fieldSet_, fset);  // Shallow copy: shares data pointers
 }
 void Fields::fromFieldSet(const atlas::FieldSet & fset) {
   // Deep copy: element-wise loop over all fields
@@ -78,10 +78,10 @@ atlas::Field & operator[](const std::string & name) { return fset_[name]; }
 ```
 
 Initialization methods:
-- `init(FunctionSpace, Variables)` — allocate uninitialized fields
-- `init(FunctionSpace, Variables, value)` — allocate with fill value
-- `allocateOnly()` — create empty FieldSet
-- `deepCopy(FieldSet3D)` / `shallowCopy(FieldSet)` — copy strategies
+- `init(FunctionSpace, Variables)`: allocate uninitialized fields
+- `init(FunctionSpace, Variables, value)`: allocate with fill value
+- `allocateOnly()`: create empty FieldSet
+- `deepCopy(FieldSet3D)` / `shallowCopy(FieldSet)`: copy strategies
 
 Arithmetic: `operator+=`, `-=`, `*=`, `/=` on FieldSet3D (element-wise across all fields).
 
@@ -90,7 +90,7 @@ Arithmetic: `operator+=`, `-=`, `*=`, `/=` on FieldSet3D (element-wise across al
 - Fields accessed by name: `fset["temperature"]`
 - Metadata derived from fields themselves: `field.shape(1)` = levels, `field.functionspace()` = grid
 - `GeometryData` provides function space, vertical coordinate direction, and geometry fields
-- SABER blocks are model-agnostic — they don't know about FV3 or SOCA
+- SABER blocks are model-agnostic: they don't know about FV3 or SOCA
 
 ## How VADER Consumes FieldSets
 
@@ -129,10 +129,10 @@ GeometryData(const atlas::FunctionSpace &, const atlas::FieldSet &,
 ```
 
 **Contents**:
-- `functionSpace()` — ATLAS function space (grid definition)
-- `fieldSet()` — geometry fields (lat, lon, masks, KDTree indices)
-- `levelsAreTopDown()` — vertical orientation
-- `has(name)` / `getField(name)` — check/get specific geometry fields
+- `functionSpace()`: ATLAS function space (grid definition)
+- `fieldSet()`: geometry fields (lat, lon, masks, KDTree indices)
+- `levelsAreTopDown()`: vertical orientation
+- `has(name)` / `getField(name)`: check/get specific geometry fields
 
 Created from model Geometry:
 ```cpp
@@ -175,7 +175,7 @@ void shareFields(const atlas::FieldSet &, atlas::FieldSet &);    // Shallow copy
 - **Shallow copy** (`shareFields`): SOCA uses this in `toFieldSet()`. Both FieldSets point to the same data arrays. Modifying one modifies the other.
 - **Deep copy** (`copyFieldSet`): Creates independent copy. Used when original must be preserved.
 
-**SABER/VADER modify in-place** — they receive FieldSets and mutate them directly. This is efficient but means the caller's data is modified.
+**SABER/VADER modify in-place**: they receive FieldSets and mutate them directly. This is efficient but means the caller's data is modified.
 
 ## Common Pitfalls
 
@@ -191,7 +191,7 @@ Ocean models have land points with missing values. SOCA's `State::operator+=` ex
 if (v_src(i, j) == missing) continue;
 ```
 
-SABER blocks generally don't handle missing values — the model repo must mask them before passing to SABER.
+SABER blocks generally don't handle missing values; the model repo must mask them before passing to SABER.
 
 ### Field shape conventions
 All fields are 2D arrays: `(npoints, nlevels)`. Surface (2D) fields have `nlevels = 1`. Accessing `field.shape(0)` gives horizontal points, `field.shape(1)` gives vertical levels.
@@ -209,4 +209,4 @@ class FieldSets : public DataSetBase<FieldSet3D, atlas::FunctionSpace> {
 };
 ```
 
-Created from `IncrementSet` with shallow copies — ensemble members share data with their FieldSets representations. Used in SABER ensemble covariance chains.
+Created from `IncrementSet` with shallow copies: ensemble members share data with their FieldSets representations. Used in SABER ensemble covariance chains.

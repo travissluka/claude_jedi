@@ -6,9 +6,9 @@
 
 ## Overview
 
-Coupled atmosphere-ocean data assimilation using FV3-JEDI (atmosphere) and SOCA (ocean). Source at `bundle/coupling/`. Version 1.2.0. C++ only (~270 lines of core source). The repo is intentionally minimal — it leverages oops coupled template types to combine two existing model interfaces without duplicating their code.
+Coupled atmosphere-ocean data assimilation using FV3-JEDI (atmosphere) and SOCA (ocean). Source at `bundle/coupling/`. Version 1.3.0. C++ only. The repo is intentionally minimal: it uses oops coupled template types to combine two existing model interfaces without duplicating their code.
 
-Build/test quirks (deps on fv3-jedi, soca, crtm; optional oasim; 11 test targets all MPI 6) in `claude/build-and-test.md`.
+Build/test quirks (deps on fv3-jedi, soca, crtm; optional oasim) in `claude/build-and-test.md`.
 
 ## How Coupling Works
 
@@ -21,16 +21,16 @@ oops::TraitCoupled<fv3jedi::Traits, soca::Traits>
 ```
 
 This provides:
-- `GeometryCoupled<Traits1, Traits2>` — holds both model geometries (FV3 cubed-sphere + MOM6 ocean grid)
-- `StateCoupled<Traits1, Traits2>` — holds both model states, accessible via `state1()` (atm) and `state2()` (ocean)
-- `AuxCoupledModel<Traits1, Traits2>` — combined model bias
-- `BlockDiagonalCovarianceCoupled<Traits1, Traits2>` — block-diagonal B matrix (independent atm/ocean error covariances)
+- `GeometryCoupled<Traits1, Traits2>`: holds both model geometries (FV3 cubed-sphere + MOM6 ocean grid)
+- `StateCoupled<Traits1, Traits2>`: holds both model states, accessible via `state1()` (atm) and `state2()` (ocean)
+- `AuxCoupledModel<Traits1, Traits2>`: combined model bias
+- `BlockDiagonalCovarianceCoupled<Traits1, Traits2>`: block-diagonal B matrix (independent atm/ocean error covariances)
 
 All oops algorithms (`Variational`, `Forecast`, `HofX3D`, etc.) work with the coupled trait just like a single-model trait.
 
 ### Block-Diagonal Error Covariance
 
-The coupled 3D-Var registers a factory type `"Coupled Block Diagonal"` that constructs independent SABER-based error covariances for atmosphere and ocean:
+`var_fv3_mom6.cc` registers the factory type `"Coupled Block Diagonal"` (`oops::BlockDiagonalCovarianceCoupled<fv3jedi::Traits, soca::Traits>`), which constructs independent SABER-based error covariances for atmosphere and ocean:
 
 ```yaml
 background error:
@@ -55,7 +55,7 @@ The repo has a single implementation directory `test_mom6fv3/`:
 test_mom6fv3/
 ├── src/
 │   ├── ModelUFS.h         # Coupled model class (placeholder)
-│   └── ModelUFS.cc        # Step only updates time; no actual coupled dynamics
+│   └── ModelUFS.cc
 ├── executables/           # 7 application entry points
 │   ├── var_fv3_mom6.cc    # Coupled 3D-Var
 │   ├── forecast_fv3_mom6.cc   # Coupled forecast
@@ -64,12 +64,12 @@ test_mom6fv3/
 │   ├── TestCoupledGeometry.cc
 │   ├── TestCoupledModel.cc
 │   └── TestCoupledModelAuxControl.cc
-└── testinput/             # 12 YAML test configs
+└── testinput/             # YAML test configs
 ```
 
 ### ModelUFS (`test_mom6fv3/src/ModelUFS.h`)
 
-Namespace: `coupled_mom6_fv3`. A placeholder coupled model class. Currently `step()` only calls `xx.updateTime(tstep_)` without propagating either model. The class exists to satisfy the oops Model interface for coupled forecast tests.
+Namespace: `coupled_mom6_fv3`. A placeholder coupled model: `step()` only calls `xx.updateTime(tstep_)` without propagating either model. It exists to satisfy the oops Model interface for coupled forecast tests.
 
 ### Executables
 
@@ -86,11 +86,6 @@ saber::instantiateCovarFactory<fv3jedi::Traits>();
 saber::instantiateCovarFactory<soca::Traits>();
 saber::instantiateCovarFactory<oops::TraitCoupled<fv3jedi::Traits, soca::Traits>>();
 ```
-
-### Factory Registrations
-
-One registration in `var_fv3_mom6.cc`:
-- `"Coupled Block Diagonal"` → `oops::BlockDiagonalCovarianceCoupled<fv3jedi::Traits, soca::Traits>`
 
 ## YAML Configuration Patterns
 
@@ -111,7 +106,7 @@ geometry:
   FV3JEDI exclude variables: [skin_temperature_at_surface_where_sea]
 ```
 
-**Per-model variable resolution** (oops#3244 / coupling#76, 2026-04-30): for each `<modelName>` in the coupled geometry, the variable list is resolved as `vars = (<modelName> variables ?? defaults) + <modelName> include variables − <modelName> exclude variables`. The `<modelName> variables:` key is a *full override* of the model's defaults (which come from `ModelData<MODEL>::defaultVariables()`); include and exclude both apply additively. Previously, include and exclude were mutually exclusive (include alone, or defaults-minus-exclude). Variables present in both models' resolved lists trigger a `BadParameter` exception — use exclude on one side to disambiguate.
+**Per-model variable resolution** (`oops/src/oops/coupled/GeometryCoupled.h`): for each `<modelName>` in the coupled geometry, the variable list is resolved as `vars = (<modelName> variables ?? defaults) + <modelName> include variables − <modelName> exclude variables`. The `<modelName> variables:` key is a *full override* of the model's defaults (which come from `ModelData<MODEL>::defaultVariables()`); include and exclude can be combined. Variables present in both models' resolved lists trigger a `BadParameter` exception; use exclude on one side to disambiguate.
 
 ### Coupled Model
 
@@ -129,12 +124,12 @@ model:
 ### Coupled State Variables
 
 Analysis variables span both domains:
-- **Atmosphere** (FV3): `eastward_wind`, `northward_wind`, `air_temperature`, `water_vapor_mixing_ratio`, etc.
+- **Atmosphere** (FV3): `eastward_wind`, `northward_wind`, `air_temperature`, `water_vapor_mixing_ratio_wrt_moist_air`, etc.
 - **Ocean** (SOCA): `sea_water_potential_temperature`, `sea_water_salinity`, `sea_surface_height_above_geoid`, etc.
 
 ## Tests
 
-11 test targets, all using MPI 6:
+Coupled tests run on MPI 6 (`test_soca_gridgen` on MPI 2):
 
 | Test | Description |
 |------|-------------|
@@ -154,12 +149,6 @@ Test data is symlinked from soca and fv3-jedi test data directories.
 
 ## Cross-Repo Dependencies
 
-The coupling repo sits at the top of the JEDI dependency chain:
+Top of the build DAG: depends on fv3-jedi (via fv3-jedi-lm) and soca, plus crtm (and optional oasim). Full DAG in `claude/build-and-test.md`.
 
-```
-gsw → oops → vader → saber → ioda → ufo → crtm → fv3-jedi-lm → fv3-jedi ─┐
-                                                                    soca ──┤
-                                                                coupling ──┘
-```
-
-Changes to oops coupled types (`oops/coupled/*.h`) directly affect this repo. Changes to fv3-jedi or soca Traits propagate through the template instantiations.
+Changes to oops coupled types (`oops/src/oops/coupled/*.h`) directly affect this repo. Changes to fv3-jedi or soca Traits propagate through the template instantiations.

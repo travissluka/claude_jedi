@@ -1,23 +1,23 @@
 # UFO Filter/Operator Lifecycle
 
-> **Covers:** FilterBase, QCmanager, filter stages (pre-/prior-/post-filters, obsPostFilters), `where` clause, filter actions (RejectObs/AcceptObs/AssignError/InflateError/PassivateObs/ROobserrInflation/SetFlag/SetFlagBit), QCflags (pass/missing/preQC/bounds/domain/blackList/Hfailed/thinned/diffref/clw/fguess/seaice/track/buddy/derivative/processed), ObsFunction, ObsFilterData, ObsDataVector<int> flags, ObsDataVector<float> obserr, variable transforms, CreateDiagnosticFlags, obs-error masking to missing values.
+> **Covers:** FilterBase, QCmanager, filter stages (pre-/prior-/post-filters, obsPostFilters), `where` clause, filter actions (RejectObs/AcceptObs/AssignError/InflateError/PassivateObs/ROobserrInflation/SetFlag/SetFlagBit/ReduceObsSpace), QCflags (`src/ufo/filters/QCflags.h`: pass/passive/missing/preQC/bounds/domain/black/Hfailed/thinned/diffref/clw/fguess/seaice/track/buddy/derivative/profile/onedvar/bayesianQC/history/processed/superob/step/percentile/recordthreshold, ...), ObsFunction, ObsFilterData, ObsDataVector<int> flags, ObsDataVector<float> obserr, variable transforms, CreateDiagnosticFlags, obs-error masking to missing values.
 
 Detailed guide to filter stages, actions, ObsFunctions, and variable transforms in UFO.
 
 ## Filter Pipeline Stages
 
-Filters execute in four stages, configured via separate YAML lists:
+Filters run in three stages (PRE, PRIOR, POST). Either list them per stage, or put them all in `obs filters` and let the stage be inferred; mixing `obs filters` with any of the per-stage lists throws `eckit::UserError`.
 
 | Stage | YAML Key | When | Available Data |
 |-------|----------|------|---------------|
 | PRE | `obs pre filters` | Before GetValues | Metadata only |
 | PRIOR | `obs prior filters` | After GetValues, before H(x) | GeoVaLs |
 | POST | `obs post filters` | After H(x) | GeoVaLs + H(x) + diagnostics |
-| AUTO | `obs filters` | Stage auto-determined | Based on data dependencies |
+| AUTO | `obs filters` | Inferred per filter | Based on data dependencies |
 
 AUTO stage: if filter requires HofX → POST, if GeoVaLs → PRIOR, if neither → PRE.
 
-Within each stage, filters run **sequentially** in YAML order. `QCmanager` is **not** a filter (ufo#4137 moved it to `src/ufo/QCmanager.h`, out of the filter factory; the old auto-injected `FinalCheck` filter was deleted and its duties absorbed). Instead, `ObsFilters` drives it directly around the pipeline: `preSetQc()` before any filters (flag missing obs values), `postSetQc(hofx)` after POST filters (flag H(x) failures), and `finalSetQc()` at the very end (final pass/reject bookkeeping, formerly FinalCheck).
+Within each stage, filters run **sequentially** in YAML order. `QCmanager` (`src/ufo/QCmanager.h`) is not a filter and not factory-registered; `ObsFilters` creates it when any filter is configured and drives it around the pipeline: `preSetQc()` before any filters (flag missing obs values), `postSetQc(hofx)` after POST filters (flag H(x) failures), and `finalSetQc()` at the end (final pass/reject bookkeeping).
 
 ## Filter Base Class
 
@@ -32,10 +32,10 @@ class FilterBase : public ObsProcessorBase {
 };
 ```
 
-- `apply[loc]` — true if this location passes the `where:` clause
-- `filtervars` — variables this filter operates on
-- `flagged[var][loc]` — set true to flag (reject) an observation
-- `qcFlag()` — the QC flag value assigned to rejected obs
+- `apply[loc]`: true if this location passes the `where:` clause
+- `filtervars`: variables this filter operates on
+- `flagged[var][loc]`: set true to flag (reject) an observation
+- `qcFlag()`: the QC flag value assigned to rejected obs
 
 ## Where Clause
 
@@ -48,7 +48,7 @@ where:
     maxvalue: 60.0
   - variable: MetaData/observation_type
     is_in: [1, 2, 10]
-where_operator: and  # default; or "or"
+where operator: and  # default; or "or"
 ```
 
 Available conditions:
@@ -84,7 +84,10 @@ actions:
 | `accept` | Yes | Explicitly accept (undo prior rejection) |
 | `assign error` | No | Set obs error to fixed value or ObsFunction result |
 | `inflate error` | No | Multiply obs error by factor |
-| `set flag` | No | Set a named diagnostic flag |
+| `set` / `unset` | No | Set or clear a named diagnostic flag (`DiagnosticFlags/<flag>/<var>`) |
+| `set flag bit` | No | Set a bit in an integer flag variable |
+| `reduce obs space` | n/a | Remove flagged locations from the ObsSpace |
+| `RONBAMErrInflate` | No | GNSS-RO NBAM error inflation (`ROobserrInflation`) |
 
 Default action (if none specified): `reject`.
 
@@ -131,7 +134,7 @@ Compute and **persist** derived observation values in the ObsSpace (unlike ObsFu
 ```yaml
 obs pre filters:
   - filter: Variable Transforms
-    Transform: HumidityFromDewpoint
+    Transform: RelativeHumidity
 ```
 
 Transforms read inputs via `getObservation()`, compute, and write results to `DerivedObsValue/<varname>` via `putObservation()`. QC flags are automatically updated (missing input → missing output).

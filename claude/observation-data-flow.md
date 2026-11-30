@@ -14,19 +14,20 @@ Six stages, spanning three repos: ioda (stages 1, 6), ufo (stages 3, 4), oops (s
 
 ## Stage 1: IODA File → ObsSpace
 
-**Entry**: `ObsSpace` constructor (`ioda/src/ObsSpace.cc:138`)
+**Entry**: `ObsSpace` constructor (`ioda/src/ObsSpace.cc`)
 
-1. **Read obs data** from HDF5/NetCDF files into either OSDF (new dataframe) or ObsGroup (legacy) containers
-2. **Distribute across MPI** via `Distribution` — assigns each observation record to MPI ranks:
-   - `RoundRobin` — mod(record_idx, nranks), non-overlapping
-   - `NonoverlappingDistribution` — nearest rank by lat/lon
-   - `Halo` — geographic radius, overlapping (uses `computePatchLocs()` for exclusive ownership)
-   - `AtlasDistribution` — ATLAS mesh cells
-3. **Time window filter** — discard obs outside `[window.start, window.end)`
-4. **Categorize variables** — `obsvars_` (all), `initial_obsvars_` (from file), `derived_obsvars_` (computed), `assimvars_` (simulated by H(x))
+1. **Read obs data** from HDF5/NetCDF files into either an OSDF frame (default) or an ObsGroup container
+2. **Distribute across MPI** via `Distribution`, which assigns each observation record to MPI ranks:
+   - `RoundRobin`: mod(record_idx, nranks), non-overlapping
+   - `Halo`: geographic radius, overlapping (uses `computePatchLocs()` for exclusive ownership)
+   - `Atlas` (`AtlasDistribution`): ATLAS mesh partition, non-overlapping
+   - `InefficientDistribution`: every rank holds all obs; `Identity`: keeps whatever the parallel reader produced
+   - full list and options in `ioda.md`
+3. **Time window filter**: discard obs outside `[window.start, window.end)`
+4. **Categorize variables**: `obsvars_` (all), `initial_obsvars_` (from file), `derived_obsvars_` (computed), `assimvars_` (simulated by H(x))
 
 **Data containers**:
-- `osdf::IFrame` (new) or `ObsGroup` (legacy) for raw storage
+- `osdf::IFrame` (default) or `ObsGroup` for raw storage
 - `ObsVector` wraps data with linear algebra ops and missing-value semantics
 
 ## Stage 2: ObsSpace → GetValues (Model Interpolation)
@@ -35,17 +36,17 @@ Six stages, spanning three repos: ioda (stages 1, 6), ufo (stages 3, 4), oops (s
 
 ### Observer::initialize (once per outer loop)
 
-1. Run `filter_->preProcess()` — pre-GetValues QC (time/domain checks)
+1. Run `filter_->preProcess()`: pre-GetValues QC (time/domain checks)
 2. Collect required variables from operator and filters
 3. Create observation `Locations` object (lat/lon/time + sampling method)
 4. Group variables by sampling method (different interpolation paths)
-5. Create `GetValues` instances — one per variable group
+5. Create `GetValues` instances, one per variable group
 
 ### GetValues constructor (`oops/src/oops/base/GetValues.h`)
 
 **Critical MPI exchange**:
 1. Build `LocalInterpolator::makeTargetPartitioner(geom)` (generic interpolators: `oops::SourceProximityPartitioner`) and call `partitioner.interpolatingTask(lat, lon)` per obs location to find the interpolating MPI rank
-2. `comm_.allToAll()` — exchange obs locations so each rank receives obs in its geographic domain
+2. `comm_.allToAll()`: exchange obs locations so each rank receives obs in its geographic domain
 3. Create `LocalInterpolator` objects for each rank's obs
 
 ### During model integration
@@ -57,19 +58,19 @@ Six stages, spanning three repos: ioda (stages 1, 6), ufo (stages 3, 4), oops (s
 ### GeoVaLs (`ufo/src/ufo/GeoVaLs.h`)
 
 Two storage formats:
-- **Sampled** — multiple profiles per location (from multiple interpolation paths)
-- **Reduced** — one profile per location (averaged/reduced from sampled). Used by bias predictors and filters.
+- **Sampled**: multiple profiles per location (from multiple interpolation paths)
+- **Reduced**: one profile per location (averaged/reduced from sampled). Used by bias predictors and filters.
 
 ## Stage 3: GeoVaLs → ObsOperator H(x)
 
-**Called in**: `Observer::finalize` (`oops/src/oops/base/Observer.h:185`)
+**Called in**: `Observer::finalize` (`oops/src/oops/base/Observer.h`)
 
 ### Sequence
 
-1. `obsop_->computeReducedVars()` — reduce multi-path GeoVaLs for filters/bias
-2. `filter_->priorFilter(geovals)` — background-dependent QC (before H(x))
-3. `obsop_->simulateObs(geovals, yobsim, biascoeff, qcflags, ybias, ydiags)` — **compute H(x)**
-4. `filter_->postFilter(geovals, yobsim, ybias, ydiags)` — post-H(x) QC
+1. `obsop_->computeReducedVars()`: reduce multi-path GeoVaLs for filters/bias
+2. `filter_->priorFilter(geovals)`: background-dependent QC (before H(x))
+3. `obsop_->simulateObs(geovals, yobsim, biascoeff, qcflags, ybias, ydiags)`: **compute H(x)**
+4. `filter_->postFilter(geovals, yobsim, ybias, ydiags)`: post-H(x) QC
 
 ### ObsOperator contract (`ufo/src/ufo/ObsOperatorBase.h`)
 
@@ -78,20 +79,20 @@ virtual const oops::Variables & requiredVars() const = 0;  // model vars needed
 virtual void simulateObs(const GeoVaLs &, ioda::ObsVector & hofx,
                          ObsDiagnostics &, const QCFlags_t &) const = 0;
 
-// ufo::ObsOperator (the factory-dispatching wrapper) — note the non-const ObsBias:
+// ufo::ObsOperator (the factory-dispatching wrapper); note the non-const ObsBias:
 void simulateObs(const GeoVaLs &, ioda::ObsVector &, ObsBias &,
                  const QCFlags_t &, ioda::ObsVector & ybias, ObsDiagnostics &) const;
 ```
 
-- `requiredVars()` — which model variables to interpolate
-- `locations()` — sampling method (default: vertical columns at obs times)
-- `simulateObs()` — compute H(x) from GeoVaLs, write to `hofx` ObsVector
+- `requiredVars()`: which model variables to interpolate
+- `locations()`: sampling method (default: vertical columns at obs times)
+- `simulateObs()`: compute H(x) from GeoVaLs, write to `hofx` ObsVector
 
 ### Bias correction
 
 `ObsAuxControl` holds bias coefficients (e.g., VarBC for radiances). The bias estimate is added to H(x) during `simulateObs()`. Bias predictors read from GeoVaLs (reduced format).
 
-The obs-aux argument is **non-const** as of oops #3367 / ufo #4298: `ufo::ObsOperator::simulateObs` calls `ObsBias::coldStart(odb_, yy, qc_flags)` on the raw H(x) *before* running `ObsBiasOperator`, so VarBC coefficients with no prior value can be seeded from the `y - H(x)` histogram mode (see `ufo.md`, VarBC cold start). `oops::CostJbObsAux` then adopts those cold-started coefficients as the Jb background on the first outer loop.
+The obs-aux argument is **non-const**: `ufo::ObsOperator::simulateObs` calls `ObsBias::coldStart(odb_, yy, qc_flags)` on the raw H(x) *before* running `ObsBiasOperator`, so VarBC coefficients with no prior value can be seeded from the `y - H(x)` histogram mode (see `ufo.md`, VarBC cold start). `oops::CostJbObsAux` then adopts those cold-started coefficients as the Jb background on the first outer loop.
 
 ## Stage 4: QC Filters
 
@@ -107,7 +108,7 @@ The obs-aux argument is **non-const** as of oops #3367 / ufo #4298: `ufo::ObsOpe
 
 ### Filter mechanics
 
-Each filter implements `applyFilter()` → returns per-variable, per-location rejection flags. Rejections set QC flags in `ObsDataVector<int>`.
+Each filter implements `applyFilter()`, which returns per-variable, per-location rejection flags. Rejections set QC flags in `ObsDataVector<int>`.
 
 ### QC flag values (`ufo/src/ufo/filters/QCflags.h`)
 
@@ -119,7 +120,7 @@ Each filter implements `applyFilter()` → returns per-variable, per-location re
 
 After filtering, obs errors for rejected obs are masked:
 ```cpp
-obserrfilter_->mask(*qcflags_);  // Set to missing where flag > 0
+obserrfilter_.mask(qcflags_);    // Set to missing where flag > 0
 Rmat_->update(obserr);           // Update R matrix with modified errors
 ```
 
@@ -131,13 +132,13 @@ Filters can also inflate obs errors (e.g., Bayesian background check).
 
 ### Jo computation
 
-1. `observers_->finalize(yeqv, qcflags)` — get H(x) and final QC flags
+1. `observers_->finalize(yeqv, qcflags)`: get H(x) and final QC flags
 2. Load observations: `yobs = Observations(obspaces, "ObsValue")`
 3. Compute departures: `ydep = H(x) - y`
 4. Compute gradient: `gradFG = R⁻¹ · (H(x) - y)`
 5. Compute cost: `Jo = 0.5 · (H(x) - y)ᵀ · R⁻¹ · (H(x) - y)`
 
-**Rejected obs don't contribute** — they are masked as missing values, and `dot_product_with()` skips missing entries.
+**Rejected obs don't contribute**: they are masked as missing values, and `dot_product_with()` skips missing entries.
 
 ### Departures (`oops/src/oops/base/Departures.h`)
 
@@ -145,8 +146,8 @@ Container of per-obs-type `ObsVector`s. Global dot product sums across obs types
 
 ### ObsErrors / R matrix (`oops/src/oops/base/ObsErrors.h`)
 
-- `multiply(Departures)` — apply R
-- `inverseMultiply(Departures)` — apply R⁻¹
+- `multiply(Departures)`: apply R
+- `inverseMultiply(Departures)`: apply R⁻¹
 - Typically diagonal: `R[i,i] = obs_error_variance[i]`
 
 ### Integration into total cost
@@ -159,14 +160,14 @@ Container of per-obs-type `ObsVector`s. Global dot product sums across obs types
 
 ### Storage
 
-`std::vector<double> values_` — flat array `[loc0_var0, loc0_var1, ..., loc1_var0, ...]`. Size = `nlocs × nvars` per MPI rank. Missing value constant marks rejected/invalid data.
+`std::vector<double> values_`: flat array `[loc0_var0, loc0_var1, ..., loc1_var0, ...]`. Size = `nlocs × nvars` per MPI rank. Missing value constant marks rejected/invalid data.
 
 ### Missing-value-aware operations
 
 All arithmetic skips missing values:
-- `operator+=`, `-=`, `*=`, `/=` — skip where either operand is missing
-- `dot_product_with()` — local sum of non-missing products + `MPI_Allreduce`
-- `nobs()` — count non-missing across all ranks (MPI reduction)
+- `operator+=`, `-=`, `*=`, `/=`: skip where either operand is missing
+- `dot_product_with()`: local sum of non-missing products + `MPI_Allreduce`
+- `nobs()`: count non-missing across all ranks (MPI reduction)
 
 ### Masking
 

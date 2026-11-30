@@ -6,79 +6,72 @@
 
 ## Overview
 
-C++/Fortran framework for building modular, composable error covariance models in JEDI. Source at `bundle/saber/`. Version 1.10.0.
+C++/Fortran framework for building modular, composable error covariance models in JEDI. Source at `bundle/saber/`.
 
-SABER's core idea: error covariance operators are built by composing **blocks** into **chains**. Central blocks are self-adjoint (B = U U^T); outer blocks are preprocessing transforms applied before/after the central block.
+Error covariance operators are built by composing **blocks** into **chains**. Central blocks are self-adjoint (B = U Uᵀ); outer blocks are transforms applied before/after the central block.
 
-**B matrix decomposition**: `B = T V K Σ C Σ Kᵀ Vᵀ Tᵀ` where T = variable transform (VADER), V = vertical balance, K = vertical localization, Σ = standard deviation scaling, C = horizontal correlation (BUMP_NICAS, Diffusion, etc.). Each factor is a SABER block. Outer blocks (T, V, K, Σ) wrap the central block (C).
+**B matrix decomposition**: `B = T V K Σ C Σ Kᵀ Vᵀ Tᵀ` where T = variable transform (VADER), V = vertical balance, K = vertical localization, Σ = standard deviation scaling, C = horizontal correlation (BUMP_NICAS, Diffusion, etc.). Each factor is a SABER block; outer blocks (T, V, K, Σ) wrap the central block (C).
 
-Build/test quirks (flags, conditional blocks, test structure) in `claude/build-and-test.md`.
+**Naming gotcha**: C++ framework classes carry no `Saber` prefix (`CentralBlockBase`, `CentralBlockWrapper`, `OuterBlockBase`, `BlockParametersBase`, `*Factory`/`*Maker`, `*BlockChain`), but the YAML keys do (`saber central block`, `saber outer blocks`, `saber block name`).
 
-**Class naming** (PR #1288): the `Saber` prefix was dropped from all framework classes and their files (`SaberCentralBlockBase` → `CentralBlockBase`, `SaberCentralBlock` → `CentralBlockWrapper`, `SaberOuterBlockBase` → `OuterBlockBase`, `SaberBlockParametersBase` → `BlockParametersBase`, `Saber*Factory`/`Saber*Maker` → `*Factory`/`*Maker`, `Saber*BlockChain` → `*BlockChain`). YAML keys (`saber central block`, `saber outer blocks`, `saber block name`) are unchanged. Migration script: `tools/rename_classes.py` (authoritative mapping; rewrites `src/` of both saber and soca, renaming files too).
+Language split: Fortran-heavy: BUMP (`.fypp` → `.F90`, called via `type_bump.h`), MGBF, GSI, some spectralb/vader interfaces. Everything else (framework, generic, bifourier, fastlam, diffusion, interpolation, torchbalance, OOPS glue) is C++. Build/test quirks in `claude/build-and-test.md`.
 
 ## Core Architecture
 
 ### Block Abstraction
 
-Two base classes define the block interface:
+**`CentralBlockBase`** (`src/saber/blocks/`): self-adjoint covariance blocks.
+- `randomize()`, `multiply()`: base defaults exist (not pure virtual); square-root blocks (e.g. FastLAM) implement `randomCtlVec(field, member)` instead, backed by `saber/util/Randomization`
+- `multiplySqrt()` / `multiplySqrtAD()`: square-root formulation (optional)
+- `directCalibration()` (full ensemble in memory) / `iterativeCalibration()` (stream members, lower memory); `read:` loads pre-computed files, force write always saves results
+- `read()` / `write()`: I/O for pre-computed parameters
+- `variance()`: diagonal of B (default `NotImplemented`, see below)
+- `ctlVecHash()`: identifies the control-vector basis (BUMP NICAS via `getCvHash`, FastLAM per layer, Bifourier via the transform); the default logs a warning and returns `"notImplemented"`
 
-**`CentralBlockBase`** (`src/saber/blocks/`) — Self-adjoint covariance blocks:
-- `randomize()` — generate random sample from covariance
-- `multiply()` — apply B matrix
-- `multiplySqrt()` / `multiplySqrtAD()` — square-root formulation (optional)
-- `directCalibration()` / `iterativeCalibration()` — train from ensemble
-- `read()` / `write()` — I/O for pre-computed parameters
+**`OuterBlockBase`** (`src/saber/blocks/`): transform blocks.
+- `multiply()` / `multiplyAD()`: forward and adjoint
+- `leftInverseMultiply()` / `rightInverseMultiply()`: inverse transforms
+- `innerGeometryData()` / `innerVars()`: geometry/variable mapping
+- `variance(FieldSet3D&)`: transforms an input variance fieldset in place (default `NotImplemented`)
 
-**`OuterBlockBase`** (`src/saber/blocks/`) — Transform/preprocessing blocks:
-- `multiply()` / `multiplyAD()` — forward and adjoint application
-- `leftInverseMultiply()` / `rightInverseMultiply()` — inverse transforms
-- `innerGeometryData()` / `innerVars()` — geometry/variable mapping
-
-Configuration base: `BlockParametersBase` — all blocks specify `saber block name` for factory lookup.
+Configuration base: `BlockParametersBase`; every block specifies `saber block name` for factory lookup.
 
 ### Block Chains
 
-Three chain types compose blocks into full covariance operators:
+`ErrorCovariance<MODEL>` picks the chain via `covariance type`: `parametric` (default), `ensemble`, `hybrid`, or `gsi hybrid covariance` (`GSIBlockChain`).
 
-**`ParametricBlockChain`** — Static covariance:
-- Outer blocks (optional) + one central block
-- `time covariance`: `univariate` | `duplicated` (default). With `duplicated`, only time-comm rank 0 builds the central block
-- Config keys: `saber central block`, `saber outer blocks`, `time covariance`
+**`ParametricBlockChain`**: static covariance.
+- Optional outer blocks + one central block. Keys: `saber central block`, `saber outer blocks`, `time covariance` (`univariate` | `duplicated`, default; with `duplicated` only time-comm rank 0 builds the central block)
+- Injects `time communicator rank` / `time communicator size` (from `fset4dXb.commTime()`) into the block config for block I/O only. BUMP forwards them to its namelist; with time size >1, NetCDF files get a `_time_<size>-<rank>` suffix (per-time-slot files in 4D runs).
 
-**`EnsembleBlockChain`** — Ensemble-based covariance:
-- Outer blocks + ensemble data
-- Optional localization via its own block chain
-- Optional **ensemble transform**: chain of outer blocks applied via `rightInverseMultiply()` to ensemble members before covariance computation (any outer block can be used)
-- Optional **inflation**: multiplicative field and/or scalar value applied to ensemble
-- Optional **scaled perturbations** (PR #1240): override the default `1/(N-1)` covariance denominator via YAML key `denominator for normalizing ensemble covariance` (double). Useful when the loaded ensemble already represents perturbations from a different effective population size, or for user-tuned inflation-like scaling. Scaling is applied once at load time by `readAndScaleEnsemble` (`saber/oops/Utilities.h`), which pre-multiplies each member by `1/√denom` — so `multiply`/`randomize`/`multiplySqrt`/`multiplySqrtAD` no longer divide by `(N-1)` at apply time. Math is unchanged; this just moves the cost to load.
-- Ensemble sources: states, perturbations, base+perturbations, pair differences, or on alternative geometry
-- Config keys: `ensemble`, `localization`, `ensemble transform`, `inflation field`, `inflation value`, `denominator for normalizing ensemble covariance`
-- `deserialize()` throws `eckit::UserError` when no ensemble source is configured (#1354). Valid sources: `ensemble`, `ensemble pert`, `ensemble base` + `ensemble pairs`, `ensemble pert on other geometry` + `ensemble geometry`, or `scales:` with a perturbation source in every scale; a top-level `members` must be nested under one of them.
-- **Scale-dependent localization** (PR #1177): internally the chain is now a `std::vector<ScaleData>`, one per scale, driven by an optional `scales:` YAML list — each entry may set its own `filter`, `interpolator`, `localization`, `output` (`generic write`/`model write`), `ensemble pert`, `ensemble pert on other geometry`, `use residual from filter`, and `localization at full resolution`. Filters split each member into scale bands at construction (recursive subtraction, with an optional interpolator to/from a reduced resolution) mirroring `ProcessPerts`. Top-level `multiscale strategy: separated | crossed` picks the combination rule: `separated` sums `nens × locCtlVec` sizes over scales, `crossed` requires equal per-scale control-vector sizes. `recursive perturbations processing` (renamed from `recursive filters`) and `sub-ensembles size` (per-sub-ensemble mean removal) are also chain-level keys. The ensemble may now legally be empty (a single member is still an error). `ctlVecSize()` is now cached (`ctlVecSize_`). Without `scales:`, localization must still be present (`ASSERT(!params.scales.value())` when localization is absent).
+**`EnsembleBlockChain`**: ensemble-based covariance.
+- Keys: `ensemble`, `localization`, `ensemble transform`, `inflation field`, `inflation value`, `denominator for normalizing ensemble covariance`
+- Ensemble sources: `ensemble`, `ensemble pert`, `ensemble base` + `ensemble pairs`, `ensemble pert on other geometry` + `ensemble geometry`, or `scales:` with a perturbation source in every scale. A top-level `members` must be nested under one of them. `deserialize()` throws `eckit::UserError` when no source is configured. An empty ensemble is legal; a single member is an error.
+- **Ensemble transform**: chain of outer blocks applied via `rightInverseMultiply()` to members before covariance computation (any outer block works)
+- **Inflation**: multiplicative field and/or scalar value
+- **Normalization**: default denominator `N-1`; `denominator for normalizing ensemble covariance` overrides it. Applied once at load time by `readAndScaleEnsemble` (`saber/oops/Utilities.h`), which pre-multiplies each member by `1/√denom`, so `multiply`/`randomize`/`multiplySqrt` never divide at apply time.
+- **Scale-dependent localization**: internally a `std::vector<ScaleData>`, one per entry of the optional `scales:` list. Each scale may set `filter`, `interpolator`, `localization`, `output` (`generic write`/`model write`), `ensemble pert`, `ensemble pert on other geometry`, `use residual from filter`, `localization at full resolution`. Filters split each member into scale bands at construction (recursive subtraction, optional interpolator to/from reduced resolution), mirroring `ProcessPerts`. `multiscale strategy: separated | crossed`: `separated` sums `nens × locCtlVec` sizes over scales, `crossed` requires equal per-scale control-vector sizes. Chain-level keys `recursive perturbations processing` and `sub-ensembles size` (per-sub-ensemble mean removal). Without `scales:`, localization must be present.
 
-**`HybridBlockChain`** — Weighted combination of multiple covariances:
-- Outer blocks + weighted components (each a full covariance + weight)
-- Config key: `components` (array of `covariance` + `weight`)
-- Parallel-mode config key: `comm redistribution method` (string, default `"straight"`) — selects the algorithm for ATLAS field redistribution between parent and sub-communicators when running hybrid components on disjoint rank subsets. Internally calls `util::redistributeToSubcommunicator` / `util::gatherAndSumFromSubcommunicator`, which now delegate to `oops::CommRedistributionRepository` (PR #3196) so redistribution plans are constructed once and cached across multiply/adjoint/randomize calls. Public multiply API is unchanged.
+**`HybridBlockChain`**: weighted sum of covariances.
+- Outer blocks + `components` (array of `covariance` + `weight`). `run in parallel: true` splits MPI ranks across components; `comm redistribution method` (default `"straight"`) selects the ATLAS field redistribution algorithm between parent and sub-communicators (`util::redistributeToSubcommunicator` / `util::gatherAndSumFromSubcommunicator`, delegating to `oops::CommRedistributionRepository`, which caches plans across calls)
 
-**`OuterBlockChain`** — Sequences outer blocks, handles reverse-order adjoint application. Also used as the implementation basis for **filter blocks**: `NICASFilter`, `DiffusionFilter`, and `SpectralAnalyticalCorrelation` are central blocks that internally wrap a `OuterBlockChain` to apply localization/correlation as a self-contained filter (replacing the older monolithic filter classes).
+**`OuterBlockChain`**: sequences outer blocks, applies adjoints in reverse order. Also backs **filter blocks**: `NICASFilter`, `DiffusionFilter`, and `SpectralAnalyticalCorrelation` wrap an `OuterBlockChain` to apply localization/correlation as a self-contained filter.
 
-**`CentralBlockWrapper`** — Container for multivariate central blocks (wraps one or many concrete central blocks in `groupCentralBlocks_`, enabling e.g. scale-dependent localization):
+**`CentralBlockWrapper`**: container for multivariate central blocks (one or many concrete blocks in `groupCentralBlocks_`).
 - `multivariate strategy` (default `"single"`): `"single"` (one `saber block name`, no `groups:`), `"univariate"`, `"duplicated"` (replicate per variable group), `"duplicated and weighted"` (with off-diagonal weights), `"crossed"`. `"single"` and `groups:` are mutually exclusive.
-- `"crossed"` safety check (PR #1289, `checkCrossedConsistency()`): all groups must have equal `ctlVecSize()` and equal `ctlVecHash()` (asserted). `ctlVecHash()` is a new `CentralBlockBase` virtual identifying the control-vector basis; implemented by BUMP NICAS (`getCvHash`), FastLAM (per layer: `LayerSpec`/`LayerHalo`/`LayerRC`), and Bifourier (`BifourierCovariance`/`BifourierID` via the transform). The default logs a warning and returns `"notImplemented"`, so other blocks skip the basis check.
-- Per-group keys inside `groups:` entries are `group central block` and `group outer blocks` (PR #1284, formerly `saber central block` / `auxiliary outer blocks`). The **top-level** `saber central block` / `saber outer blocks` keys of the chain itself are unchanged.
-- PR #1284 rewrote most of `CentralBlockWrapper.cc` but left the **public interface untouched** (no methods added, removed, or renamed); the churn is private (`applyWeights`/`applyWeightsAD` helpers for `"duplicated and weighted"`, `groupOuterBlockChains_`).
+- Per-group keys inside `groups:` entries are `group central block` and `group outer blocks` (not `saber central block`; the chain's top-level keys keep the `saber` names).
+- `"crossed"` asserts all groups have equal `ctlVecSize()` and `ctlVecHash()` (`checkCrossedConsistency()`); blocks without a `ctlVecHash()` skip the basis check.
 
 ### Chain Multiply Order
 
-The factorization `B = Outer_N · ... · Outer_1 · Central · Outer_1ᵀ · ... · Outer_Nᵀ` drives the apply order. Outer blocks are stored innermost→outermost.
+`B = Outer_N · ... · Outer_1 · Central · Outer_1ᵀ · ... · Outer_Nᵀ`. Outer blocks are stored innermost→outermost.
 
 **Parametric chain**:
 1. Adjoint pass (outer→inner): for `i = 0..N-1`, `outerBlock[i].multiplyAD(fset)`
 2. `centralBlock.multiply(fset)`
 3. Forward pass (inner→outer): for `i = N-1..0`, `outerBlock[i].multiply(fset)`
 
-**Ensemble chain** (step 2 replaced by):
+**Ensemble chain** (step 2 becomes):
 ```
 For each member ie:
   if localization:
@@ -88,14 +81,10 @@ For each member ie:
   else:
     tmp = ensemble[ie] * dot_product(fset, ensemble[ie])
   result += tmp
-# Default denom = N-1; user can override via "denominator for normalizing
-# ensemble covariance". Applied at load time (members pre-scaled by 1/√denom
-# in readAndScaleEnsemble), so no explicit divide here in the new code path.
+# No explicit 1/denom: members are pre-scaled by 1/√denom at load time.
 ```
 
-**Hybrid chain** (step 2 replaced by): for each component j, apply `√wⱼ`, multiply by component B, apply `√wⱼ` again, accumulate. Gives `B_hybrid = Σⱼ √wⱼ · Bⱼ · √wⱼ` which preserves self-adjointness. Optional `run in parallel: true` splits MPI ranks across components.
-
-### Multiply Method Reference
+**Hybrid chain** (step 2 becomes): for each component j, apply `√wⱼ`, multiply by component B, apply `√wⱼ` again, accumulate: `B_hybrid = Σⱼ √wⱼ · Bⱼ · √wⱼ` (self-adjoint).
 
 | Method | Direction | Use Case |
 |--------|-----------|----------|
@@ -106,183 +95,124 @@ For each member ie:
 | `multiplySqrt(cv, fset)` | Apply U | Control vector → field (`B = U Uᵀ`) |
 | `multiplySqrtAD(fset, cv)` | Apply Uᵀ | Field → control vector |
 
-Control vector size:
-- **Parametric**: determined by central block (e.g. diffusion length scales)
-- **Ensemble, no localization**: one scalar per member
-- **Ensemble with localization**: `ens_size × loc_ctlVecSize()`
+Control vector size: parametric = set by the central block; ensemble without localization = one scalar per member; ensemble with localization = `ens_size × loc_ctlVecSize()`.
 
 ### Variance (diagonal of B)
 
-`BlockChainBase` gained pure-virtual `variance()` and `randomCtlVec()` (PR #1273). `CentralBlockBase::variance()` defaults to `NotImplemented`; `OuterBlockBase::variance(FieldSet3D&)` (transforms an input variance fieldset in place) also defaults to `NotImplemented`. Implementations: NICAS/Diffusion/`IDCentral` report unit variance (1.0 on the diagonal); `StdDev` (both generic and BUMP variants) multiplies by σ²; `Interpolation` gives an approximate diagonal (`T diag(C)`, documented caveat, not exact); hybrid chains sum the weighted component variances (not the parallel-hybrid path); ensemble chains sum over scales (separated strategy only). `OuterBlockChain::applyBackgroundVariance()` propagates the transform innermost-first. Exposed to callers as `ErrorCovariance<MODEL>::variance()`.
+`BlockChainBase` declares pure-virtual `variance()` and `randomCtlVec()`. NICAS/Diffusion/`IDCentral` report unit variance; `StdDev` (generic and BUMP) multiplies by σ²; `Interpolation` gives an approximate diagonal (`T diag(C)`, not exact); hybrid chains sum weighted component variances (not the parallel-hybrid path); ensemble chains sum over scales (separated strategy only). `OuterBlockChain::applyBackgroundVariance()` propagates innermost-first. Exposed as `ErrorCovariance<MODEL>::variance()`. QUENCH test tool: `quenchTestVariance` (`src/saber/test/Variance.h`), keys `expected per-point variance` and optional `monte carlo: {samples, tolerance}`; tests in `test/testlist/saber_variance.cmake`.
 
-QUENCH gained a matching test tool: `quenchTestVariance` / `saber_quench_test_variance.x` (new `src/saber/test/Variance.h`), configured with `expected per-point variance` and an optional `monte carlo: {samples, tolerance}` block; tests registered in `test/testlist/saber_variance.cmake`.
+### Validation Tests
 
-### Built-in Validation Tests
-
-Configurable under any block chain:
+Test kinds: Dirac impulse responses (spatial structure of B applied to a delta function), adjoint, inverse, and square-root checks, configurable under any block chain:
 ```yaml
 adjoint test: true          # Verify <y, Ax> = <Aᵀy, x>
 adjoint tolerance: 1.0e-10
 square-root test: true      # Verify UUᵀ = B
-square-root tolerance: 1.0e-10   # default as of PR #1177 (was 1.0e-12)
+square-root tolerance: 1.0e-10   # default
 inverse test: true           # Verify B⁻¹B = I
 ```
 
-### Chain Key Files
-
-| File | Purpose |
-|------|---------|
-| `saber/blocks/BlockChainBase.h` | Abstract chain interface + `BlockChainFactory`/`BlockChainMaker` |
-| `saber/blocks/ParametricBlockChain.h/.cc` | Parametric implementation |
-| `saber/blocks/EnsembleBlockChain.h/.cc` | Ensemble implementation |
-| `saber/blocks/HybridBlockChain.h` | Hybrid implementation |
-| `saber/blocks/OuterBlockChain.h/.cc` | Outer-block sequencer (also backs filter blocks) |
-| `saber/blocks/OuterBlockBase.h/.cc` | Outer block interface + factory |
-| `saber/blocks/CentralBlockBase.h/.cc` | Central block interface + factory |
-| `saber/blocks/CentralBlockWrapper.h/.cc` | Multivariate central-block container (`groups:`, `multivariate strategy`) |
-| `saber/blocks/BlockParametersBase.h/.cc` | Common block parameters (`saber block name`, ...) |
-| `saber/blocks/instantiateBlockChainFactory.h` | Chain-type registration |
-| `saber/oops/ErrorCovariance.h` | Integration with oops covariance system |
-
 ### OOPS Integration
 
-`ErrorCovariance<MODEL>` (`src/saber/oops/`) inherits `oops::ModelSpaceCovarianceBase<MODEL>` and creates a block chain via `BlockChainFactory<MODEL>::create()`. The factory examines `covariance type` in config (parametric/ensemble/hybrid/gsi).
+Key files in `src/saber/blocks/`: `BlockChainBase.h` (chain interface + `BlockChainFactory`/`BlockChainMaker`), `{Parametric,Ensemble,Hybrid}BlockChain.h`, `OuterBlockChain.h`, `{Central,Outer}BlockBase.h`, `CentralBlockWrapper.h`, `BlockParametersBase.h`, `instantiateBlockChainFactory.h` (chain-type registration). oops glue in `src/saber/oops/` (`ErrorCovariance.h`, `Utilities.h`).
 
-Time communicator (PR #1278): `ParametricBlockChain` injects `time communicator rank` / `time communicator size` (from `fset4dXb.commTime()`) into the block config, for block I/O only. BUMP forwards them to its Fortran namelist; when the time size is >1, created NetCDF files get a `_time_<size>-<rank>` suffix so 4D runs write per-time-slot files.
+`ErrorCovariance<MODEL>` (`src/saber/oops/`) inherits `oops::ModelSpaceCovarianceBase<MODEL>` and builds a chain via `BlockChainFactory<MODEL>::create()`. SABER operates on `atlas::FieldSet`, converting `MODEL::Increment` via the model's `toFieldSet()`/`fromFieldSet()`, so it works with any model without knowing model internals.
 
-SABER operates on `atlas::FieldSet` — it converts `MODEL::Increment` via the model's `toFieldSet()`/`fromFieldSet()` methods. This is why SABER works with any model without knowing model internals.
+- **`Localization<MODEL>`**: wraps SABER blocks for ensemble localization
+- **`ErrorCovarianceToolbox<MODEL>`**: diagnostics: Dirac impulse responses, covariance profiles vs separation distance, randomization (dx ~ B, ensemble variance)
+- **`ProcessPerts<MODEL>`**: runs ensemble perturbations through band filters (block chains), optional `recursive perturbations processing`, multiple output modes
 
-Other OOPS integration:
-- **`Localization<MODEL>`** — wraps SABER blocks for ensemble localization
-- **`ErrorCovarianceToolbox<MODEL>`** — diagnostic application: Dirac impulse-response tests, covariance profiles (1D function of separation distance), randomization (generate dx ~ B, compute variance from ensemble)
-- **`ProcessPerts<MODEL>`** — processes ensemble perturbations through band filters (SABER block chains), with recursive filtering option (YAML key `recursive perturbations processing`, renamed from `recursive filters`) and multiple output modes
-
-### Factory Pattern
-
-- `CentralBlockFactory` / `CentralBlockMaker<T>` — central blocks by name
-- `OuterBlockFactory` / `OuterBlockMaker<T>` — outer blocks by name
-- `BlockChainFactory<MODEL>` / `BlockChainMaker<MODEL,T>` — chain types
-- Registration via `instantiateCovarFactory.h`, `instantiateLocalizationFactory.h`
+Factories: `CentralBlockFactory`/`CentralBlockMaker<T>`, `OuterBlockFactory`/`OuterBlockMaker<T>`, `BlockChainFactory<MODEL>`/`BlockChainMaker<MODEL,T>`; registration via `instantiateCovarFactory.h`, `instantiateLocalizationFactory.h`.
 
 ## QUENCH Testbed (`quench/`)
 
-Not a block — a pseudo-model for testing SABER blocks with any ATLAS grid. Implements minimal OOPS model types (Geometry, State, Increment, VariableChange) to enable running `ErrorCovarianceToolbox` and `ProcessPerts` without a real atmospheric model. Main executables: `quenchErrorCovarianceToolbox`, `quenchProcessPerts`, `quenchCoupledErrorCovarianceToolbox` (for testing the coupled covariance; uses `oops::TraitsCoupled<quench::Traits, quench::Traits>`), `quenchSubCommErrorCovarianceToolbox` (runs `ErrorCovarianceToolbox` on a subset of MPI ranks while leaving the remainder idle — exercises the parallel hybrid + `CommRedistributionRepository` paths, and simulates an IO-server-style rank layout). Enabled via `ENABLE_QUENCH` CMake option.
-
-Fields/Increment have `schur_quotient_with` and `allReduceInPlace(comm)`; State has `removeFields(vars)` (oops EnKF interface, #1369).
+Pseudo-model (not a block) for testing SABER blocks on any ATLAS grid. Implements minimal OOPS model types (Geometry, State, Increment, VariableChange) so `ErrorCovarianceToolbox` and `ProcessPerts` run without a real model. Executables: `quenchErrorCovarianceToolbox`, `quenchProcessPerts`, `quenchCoupledErrorCovarianceToolbox` (`oops::TraitsCoupled<quench::Traits, quench::Traits>`), `quenchSubCommErrorCovarianceToolbox` (runs on a subset of ranks, leaving the rest idle: exercises parallel hybrid + `CommRedistributionRepository`, IO-server-style layout). Enabled via `ENABLE_QUENCH`.
 
 ## Block Directory Reference
 
-### `generic/` — Universal utility blocks (C++ only)
+### `generic/`: universal utility blocks (C++ only)
 
 | Block | Purpose |
 |-------|---------|
-| `ID` | Identity pass-through (central + outer variants) |
-| `StdDev` | Standard deviation scaling; reads from profile/ATLAS/model files; supports iterative calibration. Global multiplier key is `scale factor` (was `stddev scale factor`, PR #1319). Per-variable entries in `standard deviations` take `stddev` without `read`, or `scale factor` with `read` (per-variable scaling of file-read stddev; also applied in `variance()`) |
-| `GeographicalMask` | Splits each active variable into per-mask copies `<var><suffix>` (inner vars); `multiply` sums them back weighted by each mask's weight field. Weights come from `mask variable` + per-mask `relational operator`/`threshold`, or from file via `input weight atlas file`/`input weight model file` (masks: `input mask atlas file`/`input mask model file`; output: `output weight atlas file`/`output weight model file`; the old `input mask file`/`input weight file`/`output weight file` keys are gone, #1310); optional `mask levels`, and `filter` (list of outer blocks that smooths the weights, e.g. `BUMP_NICASFilter`, #1310); `masks:` list under `read:`/`calibration:` (PR #1272) |
+| `ID` | Identity (central `IDCentral` + outer `IDOuter`) |
+| `StdDev` | Standard deviation scaling from profile/ATLAS/model files; iterative calibration. Global multiplier key `scale factor`. Per-variable `standard deviations` entries take `stddev` without `read`, or `scale factor` with `read` (also applied in `variance()`) |
+| `GeographicalMask` | Splits each active variable into per-mask copies `<var><suffix>`; `multiply` sums them back weighted by each mask's weight field. Weights from `mask variable` + per-mask `relational operator`/`threshold`, or from file (`input weight atlas file`/`input weight model file`; masks `input mask atlas file`/`input mask model file`; output `output weight atlas file`/`output weight model file`). Optional `mask levels`, and `filter` (outer-block list smoothing the weights, e.g. `BUMP_NICASFilter`). `masks:` list under `read:`/`calibration:` |
 | `DuplicateVariables` | Duplicates variables onto multiple vertical levels |
-| `VertLoc` | Vertical localization (24KB impl) |
-| `VertLocInterp` | Vertical localization with interpolation |
+| `VertLoc` / `VertLocInterp` | Vertical localization (plain / with interpolation) |
 | `OrographicInterp` | Orographic interpolation |
-| `ShadowLevels` | Maps variables onto shadow levels (inner vars `<var><suffix>`). Config (under `read:`/`calibration:`) is a required `groups:` list; each group: `variables` (required), `number of shadow levels` (required), optional `group name`, `suffix` (default `_shadowLevels`), `vertical length-scale`, `component weight` (default 1.0). Block-level `input weight file`/`output weight file` (PR #1271). Weights are normalized by √(sum of weights), and the GC99 `1/√1.92` factor applies to the weights only, not the length-scale (#1353, changed refs) |
-| `WriteFields` | Output intermediate fields for debugging; "Wrote file"/"Did NOT write file" messages log to the info stream, not the test stream (PR #1259). Uses `functionSpace().grid().name()` for the grid name under `ATLAS_VERSION_46_OR_GREATER` parallel IO (PR #1263) |
-| `ResidualFields` | Reads a FieldSet from `input path` (optional `parallel IO`) for filtering; `multiply fset filename` debug output (PR #1244); same grid-name handling for parallel IO (PR #1263) |
+| `ShadowLevels` | Maps variables onto shadow levels (`<var><suffix>`). Required `groups:` list under `read:`/`calibration:`; each group: `variables`, `number of shadow levels` (required), optional `group name`, `suffix` (default `_shadowLevels`), `vertical length-scale`, `component weight` (default 1.0). Block-level `input weight file`/`output weight file`. Weights normalized by √(sum of weights); the GC99 `1/√1.92` factor applies to the weights only, not the length-scale |
+| `WriteFields` | Debug output of intermediate fields ("Wrote file" messages go to the info stream, not the test stream) |
+| `ResidualFields` | Reads a FieldSet from `input path` (optional `parallel IO`) for filtering; `multiply fset filename` debug output |
 
-### `bump/` — BUMP (Background error on Unstructured Mesh Package) — Fortran-heavy
+### `bump/`: BUMP (Background error on Unstructured Mesh Package), Fortran-heavy
 
-The largest SABER component. 58 `.fypp` Fortran templates + C++ wrappers.
+Largest SABER component: ~58 `.fypp` Fortran templates + C++ wrappers (`BUMP.h`, `NICAS.h`, `type_bump.h`). Blocks: `BUMP_NICAS` (Normalized Interpolated Convolution from an Adaptive Subgrid; ensemble-based correlation/localization), `PsiChiToUV`, `VerticalBalance`, `StdDev` (BUMP variant), `NICASFilter`.
 
-Key blocks:
-- **`BUMP_NICAS`** — Normalized Interpolated Covariance by Analysis Statistics (ensemble-based correlation/localization)
-- **`PsiChiToUV`** — Stream function/velocity potential to wind
-- **`VerticalBalance`** — Vertical balance operator
-- **`StdDev`** (BUMP variant) — Standard deviation from BUMP
+Configuration in `BUMPParameters.h`: general, I/O, drivers (correlation/localization/balance/moments/diagnostics), sampling, output. Top-level `verbose` (default true) silences BUMP logging when false. `drivers: write diagnostics in yaml` (default false) emits `<prefix>diag.yaml` with per-group ensemble correlation, localization, and hybrid-coefficient profiles. NICAS file names are split: `fname_nicas_in` (set by `overriding nicas file`, default `<prefix>nicas`) and `fname_nicas_out` (always `<prefix>nicas`). `type_com` halo exchanges use `Isend`/`Irecv` with only the communicating tasks when the comm graph is sparse, `Alltoallv` otherwise (bitwise identical).
 
-C++ wrappers: `BUMP.h`, `NICAS.h`, `type_bump.h`. Top-level `verbose` (bool, default true) turns BUMP log output off when false (#1348). Extensive configuration via `BUMPParameters.h` (~29KB) covering: general settings, I/O, drivers (correlation/localization/balance/moments/diagnostics), sampling, and output. The `drivers: write diagnostics in yaml` flag (default false, PR #1203) emits `<prefix>diag.yaml` with per-group ensemble correlation, localization, and hybrid-coefficient profiles.
+### `bifourier/`: spectral covariance via bidirectional Fourier (requires FFTW or ECTRANS)
 
-`type_com` halo exchanges switch from `Alltoallv` to `Isend`/`Irecv` with only the tasks that exchange data when the comm graph is sparse (>= half of (sender, receiver) pairs empty, decided once per com object); bitwise identical (#1372). NICAS files: `fname_nicas` split into `fname_nicas_in` (set by `overriding nicas file`, default `<prefix>nicas`) and `fname_nicas_out` (always `<prefix>nicas`) (#1367).
+- `BifourierCovariance`: main spectral covariance, thin wrapper around `BifourierCovarianceImpl` (shared `read`/`calibration`/`profiles`/`inflation`/`correlation`/`write` params incl. `sub-ensembles size`, `half life`, `cycle index`); `BifourierAromeCovariance` variant
+- Balance: `BifourierBalance`, `BifourierAromeBalance`; transforms: `BifourierGridToSpectral`, `BifourierSpectralToGrid`, `BifourierSpectralVorDivToGridWind`; `BifourierID` (spectral identity)
+- Outer `BifourierAnalyticalFilter` (waveband filter: `waveband min`/`waveband peak`/`waveband max`, `inverse mode`), `BifourierCovarianceSqrt` (covariance square root as a standalone transform), `BifourierSpectralConverter` (cross-resolution spectral alltoall: `nx`/`ny`/`partitioner`)
 
-BUMP's registry now uses the shared `oops::util::linkedList_i.f`/`linkedList_c.f` (`registry_t`) instead of its own bespoke `tools_linkedlist_{interface,implementation}.fypp` (deleted, PR #1277) — the same pattern GSI already used. `registry%init()` dropped its `f_comm` argument in the switch.
+The last three back the multiscale tests (`dirac_bifourier_multiscale_*`, `dirac_multiscale_*`, `error_covariance_training_multiscale_*`, `randomization_multiscale_1`). Transform backends: `BifourierTransformFFTW`, `BifourierTransformECTRANS`. `BifourierTransformBase` takes an optional `biperiodization` sub-parameter, so AROME data can be biperiodized internally without a separate `Biperiodization` block. Biperiodization's `inner partitioner` is required only when the outer partitioner is `custom`; otherwise function space and partition are copied from the outer grid.
 
-`type_nicas_cmp.fypp` weight computation lists `isa` in the OpenMP `private` clause (PR #1282); omitting it raced across threads in multi-component NICAS. PR #1292 is a further internal performance rework of `type_nicas_cmp`/`type_bnda`/`type_geom`/`type_linop`/`type_samp` (cached neighbor candidates, split arc-validity checks, `balldata_pack_empty`, mask handling) — no YAML/namelist change.
+### `fastlam/`: Fast Limited Area Model correlation (requires FFTW)
 
-### `bifourier/` — Spectral covariance via bidirectional Fourier (requires FFTW or ECTRANS)
+`FastLAM` central block; layer types `LayerSpec` (spectral), `LayerHalo`, `LayerRC` (regional covariance). Iterative calibration; randomization via `randomCtlVec`. Multivariate strategies `"univariate"`, `"duplicated"`, `"duplicated and weighted"` (weighted cross-variable correlations: `default off-diagonal weight`, `specific off-diagonal weights`), `"crossed"`. Other keys: `sampling horizontal length-scale`, `sampling vertical length-scale`, `inner grid-point function space from background variable`. Sampling length-scales: `srh` normalizes via the average of `1/minCellSize + 1/maxCellSize`; a positive `srv` is rescaled through the same thickness normalization as `rv`. Vertical convolution/normalization in the layers is gated on `zKernelSize_ > 1`.
 
-| Block | Purpose |
-|-------|---------|
-| `BifourierCovariance` | Main spectral covariance block; now a thin wrapper around `BifourierCovarianceImpl` |
-| `BifourierBalance` | Balance operator (48KB impl) |
-| `BifourierAromeBalance` | AROME-specific balance (32KB impl) |
-| `BifourierAromeCovariance` | AROME covariance variant |
-| `BifourierGridToSpectral` / `BifourierSpectralToGrid` | Transform blocks |
-| `BifourierID` | Identity in spectral space |
-| `BifourierAnalyticalFilter` | Analytical waveband filter (outer block, new PR #1178) |
-| `BifourierCovarianceSqrt` | Square-root form of the covariance (outer block, new PR #1177) |
-| `BifourierSpectralConverter` | Cross-resolution spectral converter (outer block, new PR #1177) |
+### `diffusion/`: diffusion correlation, explicit + implicit vertical (C++ only)
 
-Transform backends: `BifourierTransformFFTW`, `BifourierTransformECTRANS`. `BifourierTransformBase` takes an optional `biperiodization` sub-parameter (`BiperiodizationImplParameters`), so AROME data can be biperiodized internally without a separate Biperiodization block (#1346).
+`Diffusion` central block (wraps `DiffusionImpl`, which holds the diffusion math); `DiffusionFilter` wraps it as an `OuterBlockChain`-based filter. Better than NICAS for small length-scales. Direct calibration from ensemble. Unit-variance `variance()`.
 
-The biperiodization step's `inner partitioner` YAML key is **optional** (PR #1250): it is required only when the outer partitioner is `custom`; otherwise the function space and partition are copied from the outer grid (previously it defaulted to `checkerboard` and was always read).
+The vertical scheme is `vertical: {method: explicit | implicit, iterations: N}` (default explicit; `iterations` is implicit-only, a positive even integer, default 4). `DiffusionImpl::configureDiffusion()` forwards to `oops::Diffusion::setParameters(..., VerticalMethod::Implicit, N)` (implicit is Mirouze–Weaver). The input length scale is the Daley length scale of the output kernel for both schemes; the optional GC-half-width → Daley conversion (1/3.67, `as gaussian: false`) is applied first.
 
-**Covariance implementation split** (PR #1177): `BifourierCovariance` now delegates to a new `BifourierCovarianceImpl`, which holds the shared `read`/`calibration`/`profiles`/`inflation`/`correlation`/`write` params (including `sub-ensembles size`, `half life`, `cycle index`). `BifourierSpectralConverter` (new outer block) does the cross-resolution spectral alltoall, configured with `nx`/`ny`/`partitioner`. `BifourierAnalyticalFilter` (new outer block) applies an analytical waveband filter: `waveband min`/`waveband peak`/`waveband max`, `inverse mode`. `BifourierCovarianceSqrt` (new outer block) exposes the covariance's square root for use as a standalone transform. Together these back the new scale-dependent-localization multiscale dirac tests (`dirac_bifourier_multiscale_*`, `dirac_multiscale_*`, `error_covariance_training_multiscale_*`, `randomization_multiscale_1`).
+### `spectralb/`: spectral blocks for global models (requires atlas TRANS or ECTRANS)
 
-### `fastlam/` — Fast Limited Area Model correlation (requires FFTW)
+- `SpectralCovariance` / `SpectralCorrelation` (+ square-root forms `SqrtOfSpectralCovariance` / `SqrtOfSpectralCorrelation`)
+- `SpectralToGauss` / `SpectralToSpectral`: spectral → Gaussian grid / spectral resolution change
+- `GaussUVToGP`: winds to geostrophic pressure; `HydrostaticPressurem1`: Met Office hydrostatic pressure levels-minus-one
+- `SpectralAnalyticalCorrelation` (central, `OuterBlockChain` filter pattern) and `SpectralAnalyticalFilter` (outer) **both register as `spectral analytical filter`**; the central vs outer factory decides which you get
 
-Main block: `FastLAM` (59KB impl). Layer types: `LayerSpec` (spectral), `LayerHalo`, `LayerRC` (regional covariance). Supports iterative calibration. As of PR #1176, square-root-based central blocks (incl. FastLAM) route randomization through a new `randomCtlVec(field, member)` virtual rather than overriding `randomize`/`multiply` directly; `randomize`/`multiply` are no longer pure-virtual on `CentralBlockBase` (base defaults provided); FastLAM caches `ctlVecSize_`. Backed by the internal `saber/util/Randomization` helper (`util::randomCtlVec`). PR #1248 added a `"duplicated and weighted"` multivariate strategy (alongside `"duplicated"`/`"crossed"`) with weighted cross-variable correlations, plus YAML params `sampling horizontal length-scale`, `sampling vertical length-scale`, `inner grid-point function space from background variable`, `default off-diagonal weight`, and `specific off-diagonal weights`; internally the reduction-factor getters (`rfh`/`rfv`) gave way to sampling length-scales (`srh`/`srv`) and explicit grid dims (`nx`/`ny`/`nz`).
+### `mgbf/`: Multigrid Beta Filter (NOAA Fortran library + C++ wrapper)
 
-PR #1257 fixed the `srh`/`srv` sampling length-scale calculation: `srh` now normalizes via the average of `1/minCellSize + 1/maxCellSize` (was a straight average of the cell sizes), and `srv` (when positive) is now rescaled through the same thickness-normalization used for `rv` rather than copied raw from YAML. `"duplicated and weighted"` handling was also extended into `setupCtlVecSize`/`setupGlbIndex` (previously only `"univariate"`/`"duplicated"` were handled there). Vertical convolution/normalization in `LayerHalo`/`LayerRC`/`LayerSpec` is now gated on `zKernelSize_ > 1`, not just `nz_ > 1`.
+`MGBF_Covariance` central block (`MGBF_covariance`) wraps the bundled Fortran library (`mgbf_lib/`, builds `mgbflib`). Keys: `mgbf namelist file`, `mgbf sdl and vdl init namelist file`, `debug print`. `ENABLE_MGBF` (default ON) gates library, block, and tests. Only test: `saber_dirac_mgbf_1` (4 MPI, QUENCH toolbox, label `mgbf`).
 
-### `diffusion/` — Diffusion localization, explicit + implicit vertical (C++ only)
+### `vader/`: VADER and Met Office transform blocks
 
-`Diffusion` block (28KB impl). Better than NICAS for small correlation length-scales. Direct calibration from ensemble. Filter mode support. Implementation split: `DiffusionImpl` handles the core diffusion math, `Diffusion` wraps it as a central block. `DiffusionFilter` wraps it as a `OuterBlockChain`-based filter.
+`VaderBlock` (`vader variable change`) wraps VADER recipes (default cookbook in `DefaultCookbook.h`). The `mo_*` blocks implement Met Office physical conversions: air temperature, dry air density, geopotential↔hydrostatic pressure, hydrostatic balance, moisture control. `DryMoistIncrOp` (`mo_dry_mio`) converts dry-air ↔ moist-air-and-condensed-water mixing ratios (vapor / cloud liquid / cloud ice), with full inverse and direct calibration. `WriteVariances` (`write variances`) accumulates ensemble statistics (variances, vertical and cross-variable covariances) with binning by global horizontal average, per grid point, or overlapping area-weighted latitude bands; outputs NetCDF.
 
-**Vertical scheme selection** (saber #1234, paired with oops #3275): the YAML `vertical:` block selects between the default explicit scheme and an implicit Mirouze–Weaver scheme:
+### `gsi/`: GSI (Gridpoint Statistical Interpolation) covariance
+
+`GSIBlockChain` (`covariance type: gsi hybrid covariance`) and the `gsi static covariance` central block wrap the GSI Fortran backend; require `gsibec` ≥ 1.4.4. `regional mode: true` (`GSIParameters.h`) supports regional fv3-jedi and mpas-jedi analyses (2D `lats2`/`lons2` in `gsi_grid_mod.f90` for non-separable grids). Name resolver in `gsi_covariance_mod.f90`: `prsl ↔ air_pressure`, `ts ↔ sst`, `phis ↔ geopotential_at_surface`, `ext1/2/3 ↔ volume_extinction_in_air_due_to_aerosol_particles_lambda{1,2,3}`.
+
+**Temperature gotcha**: SABER does no JEDI-side `tv` → `t` conversion; it marks `tv` as filled and lets gsibec derive sensible temperature from `tv`/`q`. Callers must declare `tsen` as a real `met_guess`/`state_vector` entry in the GSI namelist.
+
+### `interpolation/`: grid interpolation blocks
+
+`Interpolation`, `GaussToCS` (Gaussian→cubed-sphere), `Rescaling`, `VertProj` (vertical projection), via ATLAS interpolation wrappers. SMV variants `GaussToCSWithSMV` (here) and `GaussUVToGPWithSMV` (`spectralb/`), via `SMVInterpWrapper`, use the ATLAS ≥0.46 spherical-mean-value interpolator (gated by `ATLAS_VERSION_46_OR_GREATER`) for better-conditioned Gauss↔cubed-sphere inverses.
+
+`interpolation/GsiGrid.{cc,h}` (`setupGsiMatchingGrid`, `GsiGridKey`/`GsiPartitionerKey`, `computeS2NCheckerboardPartition` for a south-to-north GSI-matching checkerboard) is callable outside saber. Grid `type`: `gaussian`, `latlon`, or `rotated_lonlat` (needs `lat_start`/`lat_end`/`lon_start`/`lon_end`/`north_pole_lat`/`north_pole_lon`; builds a rotated-lonlat `StructuredGrid`), used to wire regional fv3/mpas analyses to gsibec.
+
+### `torchbalance/`: ML balance operator (requires LibTorch)
+
+`TorchBalance` outer block loads pre-trained TorchScript emulators that compute Jacobians between variables (e.g. ∂SST/∂air_temperature). At setup it calls each emulator's `jac_physical(inputs, mask)` on the trajectory; `multiply()` applies `Δoutput += Σ (∂output/∂input_j) × Δinput_j`, `multiplyAD()` the transpose. Optional masking (e.g. land/ice fraction). Generalizes soca's `MLBalance`. Emulators: `TorchBalanceSurfaceEmulator` and `TorchBalanceVerticalEmulator` (full-column inputs, compact vertical-block Jacobian; level counts inferred from Atlas field shapes, so the model needs no level attributes). Training is external; `create_test_emulator.py` shows the required model interface.
+
 ```yaml
-vertical:
-  method: explicit | implicit   # default explicit
-  iterations: 4                  # implicit only; must be a positive even integer
+saber outer blocks:
+  - saber block name: TorchBalance
+    surface emulators:            # optional
+      - name: sea_water_potential_temperature
+        path: ./model.ts
+        jacobian wrt: [var1, var2]
+        jacobian masking: { variable: land_ice_area_fraction, level: 0 }
+    vertical emulators: [...]     # optional, same entry keys
 ```
-`DiffusionImpl::configureDiffusion()` parses this and forwards to `oops::Diffusion::setParameters(..., VerticalMethod::Implicit, N)`. The input length scale is interpreted as the Daley length scale of the output kernel for both schemes; the optional GC-half-width → Daley conversion (1/3.67, `as gaussian: false`) is applied beforehand.
 
-`Diffusion` gained `variance()` (unit-variance diagonal, per the generic Variance capability above). Bugfix (PR #1273, same commit as `variance()`): `diffusion::randomize()` was missing a normalization step — it now calls `applyNormSqrt()` after `multiplySqrtTL()`. This changes the statistics of `randomize`/dirac-random draws through Diffusion central blocks on any branch that diverged from develop before this landed (driven the soca test-ref update in soca#1255).
+### `coupled/`: block-diagonal coupled covariance (C++ only)
 
-### `spectralb/` — Spectral balance for global models (requires atlas TRANS or ECTRANS)
-
-| Block | Purpose |
-|-------|---------|
-| `SpectralCovariance` / `SpectralCorrelation` | Spectral covariance/correlation |
-| `SpectralToGauss` | Spectral to Gaussian grid (31KB) |
-| `SpectralAnalyticalFilter` | Analytical filter (legacy, being replaced by `SpectralAnalyticalCorrelation` + filter-as-chain) |
-| `SpectralAnalyticalCorrelation` | Analytical correlation central block (new, used with `OuterBlockChain` filter pattern) |
-| `GaussUVToGP` | Wind to geopotential |
-| `SqrtOfSpectralCovariance` / `SqrtOfSpectralCorrelation` | Square-root forms |
-
-### `mgbf/`: Multigrid Beta Filter covariance (NOAA Fortran library + C++ wrapper)
-
-`MGBF_Covariance` central block (`MGBF_covariance`, PR #1227) wraps the bundled MGBF Fortran library (`mgbf_lib/`, builds `mgbflib`, linked into saber). Params: `mgbf namelist file`, `mgbf sdl and vdl init namelist file`, `debug print`. CMake `ENABLE_MGBF` (default ON) gates the library, the block, and the `mgbf` tests. Only test, `saber_dirac_mgbf_1` (4 MPI, QUENCH toolbox), carries the `ci_flake_disable` label.
-
-### `vader/` — VADER variable transformation integration (~35 files)
-
-`VaderBlock` wraps VADER transformations. Implements physical variable conversions: air temperature, dry air density, geopotential↔hydrostatic pressure, hydrostatic balance, moisture control operators. `DefaultCookbook.h` defines the default transformation chain. PR #1244 added `DryMoistIncrOp` (`mo_dry_mio`) — converts dry-air ↔ moist-air-and-condensed-water mixing ratios (water vapor / cloud liquid / cloud ice), with full inverse + direct calibration; pairs with the filtering (`ResidualFields`) and updated `SuperMoistIncrOp`/`MoistureControl` changes in the same PR.
-
-### `gsi/` — GSI (Gridpoint Statistical Interpolation) covariance
-
-`GSIBlockChain` wraps GSI Fortran backend via linked-list pattern. Requires `gsibec` library. Supports regional fv3-jedi and mpas-jedi analyses via the `regional mode: true` YAML flag (`GSIParameters.h`); the regional path uses 2D `lats2`/`lons2` arrays in `gsi_grid_mod.f90` for non-separable grids. Field-name resolver in `gsi_covariance_mod.f90` maps `prsl ↔ air_pressure` alongside the existing `ts ↔ sst` mapping; the surface-geopotential (`phis`) lookup now matches `geopotential_at_surface` (was `geopotential_height_times_gravity_at_surface`, following the vader/fv3-jedi rename). `get_rank2_` also resolves aerosol extinction handles `ext1`/`ext2`/`ext3` ↔ `volume_extinction_in_air_due_to_aerosol_particles_lambda{1,2,3}`. Requires `gsibec` 1.4.4.
-
-Temperature handling (PR #1254): `svfix_` does **no** JEDI-side `tv` → `t` conversion. It only marks `tv` as `filled-tv` and lets gsibec derive sensible temperature internally from `tv`/`q` (the `gsi_tv_to_t_tl`/`gsi_tv_to_t_ad` calls and the `tsen`/`filled-tv` special case are gone). Callers therefore declare `tsen` as a real `met_guess`/`state_vector` entry in the GSI namelist rather than relying on saber to synthesize it.
-
-### `interpolation/` — Grid interpolation blocks
-
-`Interpolation`, `GaussToCS` (Gaussian→cubed-sphere), `Rescaling`, `VertProj` (vertical projection). Uses ATLAS interpolation wrappers. SMV variants `GaussToCSWithSMV` (here) and `GaussUVToGPWithSMV` (`spectralb/`), via `SMVInterpWrapper`, use the ATLAS ≥0.46 spherical-mean-value interpolator (saber#1241; gated by `ATLAS_VERSION_46_OR_GREATER`, the renamed `ATLAS_SCOPE_ISSUE_RESOLVED`) for better-conditioned Gauss↔cubed-sphere inverse transforms via redistribution. `setupGsiMatchingGrid` was moved out of `Geometry.cc` into the new standalone `interpolation/GsiGrid.{cc,h}` (PR #1260) so it can be called outside saber; it now exposes `GsiGridKey`/`GsiPartitionerKey` and `computeS2NCheckerboardPartition` (a south-to-north GSI-matching MPI checkerboard partition). It accepts `type: rotated_lonlat` (alongside `gaussian` and `latlon`); requires `lat_start`/`lat_end`/`lon_start`/`lon_end`/`north_pole_lat`/`north_pole_lon` YAML keys and builds an ATLAS `StructuredGrid` with a rotated-lonlat projection — used to wire regional fv3/mpas analyses to GSIbec.
-
-### `coupled/` — Block-diagonal coupled covariance (C++ only)
-
-`CoupledErrorCovariance` implements block-diagonal B for coupled DA (e.g. atmosphere-ocean) built on `oops::TraitsCoupled<TRAIT_1, TRAIT_2>`. Each component has its own error-covariance block configured independently, and an optional **common outer block chain** is applied to the combined state (useful for cross-component localization or balance). Parameters in `CoupledErrorCovarianceParameters`; factory registration in `instantiateCoupledCovarFactory.h`. Tested via `quenchCoupledErrorCovarianceToolbox` with the `coupled_dirac_id` reference test (registered in `test/testlist/saber_coupled.cmake`).
-
-## Fortran vs C++ Split
-
-- **Fortran-heavy**: BUMP (58 `.fypp` templates generating `.F90`), MGBF (`mgbf_lib/`), some spectralb and vader interfaces
-- **C++ only**: blocks framework, generic blocks, bifourier, fastlam, diffusion, interpolation, torchbalance, OOPS integration
-- **Interop**: C++ calls Fortran via `type_bump.h` wrapper; `.fypp` templates preprocessed to `.F90`
+`CoupledErrorCovariance` implements block-diagonal B for coupled DA on `oops::TraitsCoupled<TRAIT_1, TRAIT_2>`. Each component has its own covariance; an optional **common outer block chain** applies to the combined state (cross-component localization or balance). Params in `CoupledErrorCovarianceParameters`; registration in `instantiateCoupledCovarFactory.h`. Tested via `quenchCoupledErrorCovarianceToolbox` (`coupled_dirac_id`, `test/testlist/saber_coupled.cmake`).
 
 ## YAML Configuration Pattern
 
@@ -297,113 +227,70 @@ background error:
       drivers: { compute correlation: true }
     read:                            # Pre-computed parameter I/O
       io: { files prefix: bump }
-  saber outer blocks:                # Applied in sequence
+  saber outer blocks:                # Innermost first
     - saber block name: StdDev
       read:
         atlas file: { filepath: stddev.nc }
-    - saber block name: VertLoc
+    - saber block name: mo_vertical_localization
 ```
 
 ## Block YAML Name Reference
 
-Central blocks (used as `saber central block: { saber block name: "<name>" }`):
+Central blocks (`saber central block: { saber block name: "<name>" }`):
 
 | YAML Name | Class | Directory |
 |-----------|-------|-----------|
 | `BUMP_NICAS` | NICAS | bump/ |
 | `diffusion` | Diffusion | diffusion/ |
-| `spectral analytical correlation` | SpectralAnalyticalCorrelation | spectralb/ |
+| `spectral analytical filter` | SpectralAnalyticalCorrelation | spectralb/ |
 | `spectral covariance` | SpectralCovariance | spectralb/ |
 | `spectral correlation` | SpectralCorrelation | spectralb/ |
-| `BifourierCovariance` | BifourierCovariance | bifourier/ |
-| `BifourierAromeCovariance` | BifourierAromeCovariance | bifourier/ |
-| `BifourierID` | BifourierID | bifourier/ |
+| `BifourierCovariance`, `BifourierAromeCovariance`, `BifourierID` | (same as YAML name) | bifourier/ |
 | `FastLAM` | FastLAM | fastlam/ |
-| `gsi static covariance` | Covariance | gsi/ |
+| `gsi static covariance` | gsi::StaticCovariance | gsi/ |
 | `MGBF_covariance` | MGBF_Covariance | mgbf/ |
-| `ID` | ID | generic/ |
+| `ID` | IDCentral | generic/ |
 
-Outer blocks (used in `saber outer blocks: [{ saber block name: "<name>" }]`):
+Outer blocks (`saber outer blocks: [{ saber block name: "<name>" }]`):
 
 | YAML Name | Class | Directory |
 |-----------|-------|-----------|
 | `BUMP_StdDev` | StdDev | bump/ |
 | `BUMP_VerticalBalance` | VerticalBalance | bump/ |
 | `BUMP_PsiChiToUV` | PsiChiToUV | bump/ |
+| `BUMP_NICASFilter` | NICASFilter | bump/ |
 | `StdDev` | StdDev | generic/ |
-| `ID` | ID | generic/ |
-| `VertLoc` | VertLoc | generic/ |
-| `ShadowLevels` | ShadowLevels | generic/ |
-| `GeographicalMask` | GeographicalMask | generic/ |
+| `ID` | IDOuter | generic/ |
+| `mo_vertical_localization` | VertLoc | generic/ |
+| `mo vertical interpolation for localization` | VertLocInterp | generic/ |
+| `ShadowLevels`, `GeographicalMask`, `OrographicInterp` | (same as YAML name) | generic/ |
 | `duplicate variables` | DuplicateVariables | generic/ |
-| `OrographicInterp` | OrographicInterp | generic/ |
 | `write fields` | WriteFields | generic/ |
 | `residual fields` | ResidualFields | generic/ |
 | `interpolation` | Interpolation | interpolation/ |
 | `gauss to cubed-sphere-dual` | GaussToCS | interpolation/ |
 | `gauss to cubed-sphere-dual with smv-interp` | GaussToCSWithSMV | interpolation/ |
 | `simple vertical projection` | VertProj | interpolation/ |
+| `diffusion filter` | DiffusionFilter | diffusion/ |
 | `spectral to gauss` | SpectralToGauss | spectralb/ |
 | `spectral to spectral` | SpectralToSpectral | spectralb/ |
-| `BUMP_NICASFilter` | NICASFilter | bump/ |
-| `diffusion filter` | DiffusionFilter | diffusion/ |
 | `spectral analytical filter` | SpectralAnalyticalFilter | spectralb/ |
 | `square root of spectral covariance` | SqrtOfSpectralCovariance | spectralb/ |
 | `square root of spectral correlation` | SqrtOfSpectralCorrelation | spectralb/ |
 | `gauss winds to geostrophic pressure` | GaussUVToGP | spectralb/ |
 | `gauss winds to geostrophic pressure with smv-interp` | GaussUVToGPWithSMV | spectralb/ |
+| `mo_hydrostatic_pressure_levels_minus_one` | HydrostaticPressurem1 | spectralb/ |
 | `vader variable change` | VaderBlock | vader/ |
 | `mo_air_temperature` | AirTemperature | vader/ |
+| `mo_dry_air_density_from_exnerm1` | DryAirDensityFromExnerm1 | vader/ |
+| `mo_hydrostatic_pressure_levels_minus_one_from_geostrophic_pressure` | GpToHpm1 | vader/ |
+| `mo_hydrostatic_pressure_to_hydrostatic_exner` | HpToHexner | vader/ |
+| `mo_hp_lvlsm1_to_hexner_lvls` | Hpm1ToHexnerExnerm1 | vader/ |
+| `mo_hydro_bal2` | HydroBalm1 | vader/ |
 | `mo_moistincrop` | MoistIncrOp | vader/ |
+| `mo_super_mio` | SuperMoistIncrOp | vader/ |
 | `mo_moisture_control` | MoistureControl | vader/ |
 | `mo_dry_mio` | DryMoistIncrOp | vader/ |
-| `BifourierBalance` | BifourierBalance | bifourier/ |
-| `BifourierAromeBalance` | BifourierAromeBalance | bifourier/ |
-| `BifourierSpectralToGrid` | BifourierSpectralToGrid | bifourier/ |
-| `BifourierGridToSpectral` | BifourierGridToSpectral | bifourier/ |
-| `Biperiodization` | Biperiodization | bifourier/ |
-| `BifourierAnalyticalFilter` | BifourierAnalyticalFilter | bifourier/ |
-| `BifourierCovarianceSqrt` | BifourierCovarianceSqrt | bifourier/ |
-| `BifourierSpectralConverter` | BifourierSpectralConverter | bifourier/ |
+| `write variances` | WriteVariances | vader/ |
+| `BifourierBalance`, `BifourierAromeBalance`, `BifourierSpectralToGrid`, `BifourierGridToSpectral`, `BifourierSpectralVorDivToGridWind`, `Biperiodization`, `BifourierAnalyticalFilter`, `BifourierCovarianceSqrt`, `BifourierSpectralConverter` | (same as YAML name) | bifourier/ |
 | `TorchBalance` | TorchBalance | torchbalance/ |
-
-## Calibration Modes
-
-Blocks support multiple calibration strategies:
-- **Direct**: compute statistics from full ensemble in memory
-- **Iterative**: stream ensemble members one at a time (lower memory)
-- **Read**: load pre-computed parameters from files
-- **Force write**: always save calibration results
-
-**writeVariances** calibration block: Accumulates ensemble statistics (variances, vertical covariances, cross-variable covariances). Supports binning strategies: global horizontal average, per-grid-point, or overlapping area-weighted latitude bands. Outputs NetCDF files.
-
-### `torchbalance/` — ML-based balance operator (requires PyTorch/LibTorch)
-
-`TorchBalance` outer block. Loads pre-trained TorchScript emulators that compute Jacobians between variables (e.g., ∂SST/∂air_temperature). At initialization, calls each emulator's `jac_physical(inputs, mask)` method on the trajectory to compute per-grid-point Jacobian fields. `multiply()` applies `Δoutput += Σ (∂output/∂input_j) × Δinput_j`; `multiplyAD()` applies the transpose. Supports optional masking (e.g., land/ice fraction). Generalization of soca's `MLBalance` — same concept but fully configurable for any variables.
-
-Key classes: `TorchBalance` (SABER block), `TorchBalanceSurfaceEmulator` (surface TorchScript wrapper, `setupSurfaceEmulator`; renamed from `TorchBalanceEmulator` in PR #1247) and `TorchBalanceVerticalEmulator` (`setupVerticalEmulator`, PR #1247). The vertical emulator handles full-column input profiles and emits a compact vertical-block Jacobian; per-level counts are inferred from the Atlas field shapes, so the TorchScript model needs no explicit level attributes. Training is external to JEDI; `create_test_emulator.py` shows the required model interface.
-
-Config: `surface emulators:` and `vertical emulators:` are both optional lists under the block.
-```yaml
-saber outer blocks:
-  - saber block name: TorchBalance
-    surface emulators:
-      - name: sea_water_potential_temperature
-        path: ./model.ts
-        jacobian wrt: [var1, var2]
-        jacobian masking:
-          variable: land_ice_area_fraction
-          level: 0
-    vertical emulators:
-      - name: air_temperature
-        path: ./model_vert.ts
-        jacobian wrt: [var1, var2]
-```
-
-## Testing Patterns
-
-- **DIRAC tests**: impulse response — apply covariance to delta function, verify spatial structure
-- **Adjoint tests**: finite-difference verification of multiply/multiplyAD consistency
-- **Inverse tests**: verify U * U^{-1} = I
-- **Square-root tests**: verify U * U^T = B
-- Tolerance parameters configurable per test via `adjoint tolerance` in block config

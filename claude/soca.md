@@ -6,7 +6,7 @@
 
 ## Overview
 
-Ocean/sea-ice data assimilation interface for JEDI, coupling MOM6 (ocean) and Icepack (sea ice) with the oops DA framework. Source at `bundle/soca/`. Version 1.8.0. C++/Fortran.
+Ocean/sea-ice data assimilation interface for JEDI, coupling MOM6 (ocean) and Icepack (sea ice) with the oops DA framework. Source at `bundle/soca/`. Version 1.9.0. C++/Fortran.
 
 Build/test quirks (FMS, GSL-lite, MOM6/Icepack externals, Torch/MLBalance) in `claude/build-and-test.md`.
 
@@ -20,7 +20,7 @@ Build/test quirks (FMS, GSL-lite, MOM6/Icepack externals, Torch/MLBalance) in `c
 | Increment | `soca::Increment` |
 | Model | `soca::ModelOceanIceEmulator` |
 | LinearModel | `soca::LinearModelOceanIceEmulator` |
-| Covariance | `soca::ErrorCovariance` (empty stub — uses SABER instead) |
+| Covariance | `soca::ErrorCovariance` (empty stub; SABER provides B) |
 | VariableChange | `soca::VariableChange` |
 | LinearVariableChange | `soca::LinearVariableChange` |
 | LocalInterpolator | `oops::UnstructuredInterpolator` |
@@ -30,18 +30,18 @@ Build/test quirks (FMS, GSL-lite, MOM6/Icepack externals, Torch/MLBalance) in `c
 | ModelAuxCovariance | `soca::ModelBiasCovariance` |
 | ModelData | `soca::ModelData` |
 
-`Traits` also defines an empty `static void registerNorms() {}` (#1270).
+`Traits` also defines an empty `static void registerNorms() {}`.
 
 ## Source Layout (`src/soca/`)
 
 | Directory | Purpose |
 |-----------|---------|
 | `Geometry/` | Ocean grid (ATLAS NodeColumns), FMS config, vertical coords |
-| `IO/` | Direct-netCDF reader/writer (`soca_io_mod`); replaces FMS `fms_io_mod`; used by Fields, Geometry, Balance |
+| `IO/` | Direct-netCDF reader/writer (`soca_io_mod`), used by Fields, Geometry, Balance |
 | `GeometryIterator/` | 3D grid point iterator (lon, lat, depth) for obs localization |
 | `State/` | Full model state (extends Fields) |
 | `Increment/` | Perturbation/analysis increment (extends Fields) |
-| `Fields/` | Common base for State/Increment — wraps ATLAS FieldSet |
+| `Fields/` | Common base for State/Increment, wraps ATLAS FieldSet |
 | `Model/OceanIceEmulator/` | Nonlinear model (pseudo-model, no actual MOM6 dynamics) |
 | `LinearModel/OceanIceEmulator/` | TLM/ADM interface |
 | `VariableChange/` | Nonlinear variable transforms (factory-based) |
@@ -62,7 +62,7 @@ Build/test quirks (FMS, GSL-lite, MOM6/Icepack externals, Torch/MLBalance) in `c
 
 Manages the 3D ocean grid using ATLAS `NodeColumns` function space on a curvilinear Arakawa C-grid (from MOM6). Key aspects:
 
-- **FMS integration**: `FmsInput` manages MOM6 `input.nml` namelist configuration. Only `fms_init`/`fms_end` and `mpp_*` domain decomposition remain; `fms_io_init`/`fms_io_exit` and the `global_soca_geom_counter` shim were removed when `fms_io_mod` was replaced. Geometry restart (`soca_gridspec.nc`) now reads/writes through `soca_io_reader/writer`.
+- **FMS integration**: `FmsInput` manages the MOM6 `input.nml` namelist. FMS is used only for `fms_init`/`fms_end` and `mpp_*` domain decomposition; file I/O (including the geometry restart `soca_gridspec.nc`) goes through `soca_io_reader/writer`.
 - **Function space**: `functionSpace()` returns `atlas::functionspace::NodeColumns` (not the generic `atlas::FunctionSpace`), so callers get the node-column API without a cast
 - **Vertical**: Z-coordinate levels, top-down (`levelsAreTopDown() = true`)
 - **Staggered grids**: `tohgrid()` / `tocgrid()` for H-grid ↔ C-grid transforms
@@ -75,15 +75,14 @@ Manages the 3D ocean grid using ATLAS `NodeColumns` function space on a curvilin
 
 `Fields` is the common base class wrapping `atlas::FieldSet`. State and Increment extend it:
 
-- **State**: read/write via `soca_io_mod` (direct netCDF; PE 0 `nf90_*` + `mpp_broadcast`/`mpp_gather`); FMS `register_restart_field` path removed. `rotate2north`/`rotate2grid` for wind rotation, `logtrans`/`expontrans` for log-space variables. `writeCice()` is the CICE update-mode writer (see I/O)
+- **State**: read/write via `soca_io_mod` (see I/O). `rotate2north`/`rotate2grid` for wind rotation, `logtrans`/`expontrans` for log-space variables. `writeCice()` is the CICE update-mode writer (see I/O). Increment variables absent from the state are skipped with a warning when adding an increment
 - **Increment**: linear algebra (`axpy`, `dot_product_with`, `schur_product_with`), `getLocal`/`setLocal` via GeometryIterator, `diff` between states, `rmsByLevel`
-
-oops EnKF interface (#1275): `Fields::allReduceInPlace(const eckit::mpi::Comm&)` (shared by State and Increment); State has `addFields`, `removeFields`; Increment has `schur_quotient_with(const Increment&)`. No `State(Variables, State)` ctor (#1272).
+- **oops EnKF interface**: `Fields::allReduceInPlace(const eckit::mpi::Comm&)` (shared by State and Increment); State has `addFields`, `removeFields`; Increment has `schur_quotient_with(const Increment&)`. There is no `State(Variables, State)` ctor
 - **Serialization**: both support serialize/deserialize for MPI communication
 
 ### Model (`Model/OceanIceEmulator/`)
 
-`ModelOceanIceEmulator` is a pseudo-model — it does not propagate MOM6/Icepack dynamics. Used for DA cycling where model integration happens externally. The linear model (`LinearModelOceanIceEmulator`) provides TLM/ADM wrappers with trajectory management.
+`ModelOceanIceEmulator` is a pseudo-model: it does not propagate MOM6/Icepack dynamics. Used for DA cycling where model integration happens externally. The linear model (`LinearModelOceanIceEmulator`) provides TLM/ADM wrappers with trajectory management.
 
 ### Variable Changes
 
@@ -94,9 +93,9 @@ Two factory hierarchies:
 |----------------|-------|---------|
 | `"Model2GeoVaLs"` (also `"default"`) | `Model2GeoVaLs` | Model → observation space; registered twice so it serves as the factory fallback |
 | `"Model2Ana"` | `Model2Ana` | Model → analysis variables |
-| `"Soca2Cice"` | `Soca2Cice` | SOCA → CICE format (legacy Fortran path, superseded by `PostProcessIce`; still registered and used as the regression baseline) |
+| `"Soca2Cice"` | `Soca2Cice` | SOCA → CICE format (Fortran path; regression baseline for `PostProcessIce`) |
 
-No nonlinear soca variable change implements the oops inverse interface (removed, PR #1236): `Soca2Cice` has no `changeVarInverse`, and `Model2Ana::changeVarInverse` survives only as a plain public method (not an override).
+No nonlinear soca variable change implements an inverse: `Soca2Cice` has no `changeVarInverse`, and `Model2Ana::changeVarInverse` is a plain public method, not an override.
 
 VADER is used for generic transforms before falling back to soca-specific ones.
 
@@ -107,13 +106,13 @@ VADER is used for generic transforms before falling back to soca-specific ones.
 | `"Inverse BalanceSOCA"` | `InverseBalance` | Inverse of `Balance` (TL/AD as its own `multiply`/`multiplyAD`) |
 | `"LinearModel2GeoVaLs"` (also `"default"`) | `LinearModel2GeoVaLs` | TL/AD version of Model2GeoVaLs; also the factory fallback |
 
-Linear variable changes have no inverse TL/AD methods (PR #1236, following the oops interface removal). Where an inverse is needed, configure `"Inverse BalanceSOCA"` in an oops `inverse linear variable change:` block alongside the `linear variable change:` block (see `test/testinput/3dvar.yml`, `3dvarfgat_pseudo.yml`).
+Linear variable changes have no inverse TL/AD methods. Where an inverse is needed, configure `"Inverse BalanceSOCA"` in an oops `inverse linear variable change:` block alongside the `linear variable change:` block (see `test/testinput/3dvar.yml`, `3dvarfgat_pseudo.yml`).
 
-`Balance` can optionally dump its Kst (T→S) and Ksshts (T/S→SSH) Jacobians to NetCDF via new YAML keys `kst.jacobian_output.filename` and `ksshts.jacobian_output.filename`, written through the new `soca_write_jacobian_mod` (`write_jacobian_to_netcdf`, layered on `soca_io_writer`) — PR #1218.
+`Balance` can optionally dump its Kst (T→S) and Ksshts (T/S→SSH) Jacobians to NetCDF via YAML keys `kst.jacobian_output.filename` and `ksshts.jacobian_output.filename`, written through `soca_write_jacobian_mod` (`write_jacobian_to_netcdf`, layered on `soca_io_writer`).
 
 ### CICE-Restart Postprocessing (`PostProcess/`)
 
-`PostProcessIce` (PR #1246) projects an aggregated SOCA sea-ice analysis (`sea_ice_area_fraction`, `sea_ice_thickness`, `sea_ice_snow_thickness`) onto a per-category CICE restart. It is the C++/ATLAS successor to the Fortran `Soca2Cice` variable change, and unlike that path it owns its own I/O rather than hiding the write inside a `changeVar` call.
+`PostProcessIce` projects an aggregated SOCA sea-ice analysis (`sea_ice_area_fraction`, `sea_ice_thickness`, `sea_ice_snow_thickness`) onto a per-category CICE restart. It is the C++/ATLAS counterpart of the Fortran `Soca2Cice` variable change, and owns its own I/O rather than writing inside a `changeVar` call.
 
 One entry point, `State postprocess(const State & analysis) const`:
 
@@ -124,11 +123,11 @@ One entry point, `State postprocess(const State & analysis) const`:
 
 Returns an aggregate-ice State on the analysis geometry carrying what was actually written to the restart (post rebin, post freeboard, post clip). Ocean variables are never read or written.
 
-Config root is `postprocess ice:`. Required: `ncat`, `ice_lev`, `sno_lev`, `cice restart: {input, output}`, `itd: category bounds` (model-specific, length `ncat+1`; a mismatch with the receiving CICE binary silently yields a restart CICE rejects in `linear_itd`). Optional blocks `itd`, `snow`, `freeboard` (off by default), `thermo`, plus `analysis variables`, `min aice output`, `min new ice thickness`. Growth guards (#1274): `clamp Tsfc` (on by default), `cap surface ice enthalpy` (off by default), `low concentration: {min background aice, max aice, max thickness}`, `concentration increment` (`keep thickness` default, or `keep volume`), `max new ice thickness` (default 5 m). `max sst for ice` (optional, unset = off) zeroes analysis aice where the surface ocean is warmer (#1279). Full schema with defaults and the per-cell algorithm: `src/soca/PostProcess/README.md`.
+Config root is `postprocess ice:`. Required: `ncat`, `ice_lev`, `sno_lev`, `cice restart: {input, output}`, `itd: category bounds` (model-specific, length `ncat+1`; a mismatch with the receiving CICE binary silently yields a restart CICE rejects in `linear_itd`). Optional blocks `itd`, `snow`, `freeboard` (off by default), `thermo`, plus `analysis variables`, `min aice output`, `min new ice thickness`. Growth guards: `clamp Tsfc` (on by default), `cap surface ice enthalpy` (off by default), `low concentration: {min background aice, max aice, max thickness}`, `concentration increment` (`keep thickness` default, or `keep volume`), `max new ice thickness` (default 5 m). `max sst for ice` (optional, unset = off) zeroes analysis aice where the surface ocean is warmer. Full schema with defaults and the per-cell algorithm: `src/soca/PostProcess/README.md`.
 
 `IcePhysics.h` holds the pure column helpers with no ATLAS/MPI/YAML dependencies: `adjustThicknessCategories` (ITD rebin solver), `enforceFreeboard`, `snowIceFreeboard`, `iceEnthalpyBL99`, `siceLayerCice4` (BZ99 salinity profile), `snowEnthalpy`, and `icephysics::Constants` (CICE5/CICE6 densities and thermo constants, deliberately not configurable).
 
-Callers: `soca_postproc.x` (standalone), `AnalysisPostproc` / `soca_ensanpproc.x` (per ensemble member), and `gdasapp`'s increment handler.
+Callers: `soca_postproc.x` (standalone), `AnalysisPostproc` / `soca_anpproc.x` (per ensemble member), and `gdasapp`'s increment handler.
 
 ### SABER Blocks
 
@@ -140,13 +139,13 @@ Three custom SABER outer blocks for background error covariance:
 | `"ParametricOceanStdDev"` | `ParametricOceanStdDev` | Parametric standard deviation |
 | `"MLBalance"` | `MLBalance` | Machine learning balance (Torch, conditional build) |
 
-These are used in SABER outer block chains for ocean error covariance modeling. They derive from `saber::OuterBlockBase` with params on `saber::BlockParametersBase` and register via `saber::OuterBlockMaker` (unprefixed names since PR #1258, following saber#1288; saber's `tools/rename_classes.py` also rewrites soca).
+These are used in SABER outer block chains for ocean error covariance modeling. They derive from `saber::OuterBlockBase` with params on `saber::BlockParametersBase` and register via `saber::OuterBlockMaker`.
 
 ### Obs Localization (`ObsLocalization/`)
 
-`ObsLocRossby` — custom localization registered as `"Rossby"`. Inherits from `ufo::ObsHorLocGC99<GeometryIterator>` and adds `mult * rossby_radius` (read from the geometry iterator's `rossby_radius` field) to the configured Gaspari-Cohn lengthscale, so localization grows in low-latitude / deep-ocean regions.
+`ObsLocRossby`: custom localization registered as `"Rossby"`. Inherits from `ufo::ObsHorLocGC99<GeometryIterator>` and adds `mult * rossby_radius` (read from the geometry iterator's `rossby_radius` field) to the configured Gaspari-Cohn lengthscale, so localization grows in low-latitude / deep-ocean regions.
 
-Configured under `obs localizations:` with `localization method: Rossby` and params `base value`, `rossby mult`, `min grid mult`, `min value`, `max value` (see `src/soca/ObsLocalization/README.md`, PR #1238). The realized scale is `L = base value + rossby mult · rossby_radius`, floored by `min grid mult · sqrt(cell area)`, clamped to `[min value, max value]`, then converted to a Gaspari-Cohn (GC99) cutoff as `L · 2 / sqrt(0.3)`. Works only with LETKF/GETKF ensemble solvers — it aborts under the sequential/EAKF solvers, and obs-obs localization is unsupported.
+Configured under `obs localizations:` with `localization method: Rossby` and params `base value`, `rossby mult`, `min grid mult`, `min value`, `max value` (see `src/soca/ObsLocalization/README.md`). The realized scale is `L = base value + rossby mult · rossby_radius`, floored by `min grid mult · sqrt(cell area)`, clamped to `[min value, max value]`, then converted to a Gaspari-Cohn (GC99) cutoff as `L · 2 / sqrt(0.3)`. Works only with LETKF/GETKF ensemble solvers: it aborts under the sequential/EAKF solvers, and obs-obs localization is unsupported.
 
 ## Fortran Interop
 
@@ -164,7 +163,7 @@ C++ ↔ Fortran bridge via `*.interface.F90` files. ATLAS FieldSet provides shar
 
 ## I/O
 
-State, Geometry, and Balance restarts read/write through `soca_io_mod` (`src/soca/IO/`) — a register-then-commit API: `soca_io_reader%init(filename)` → repeated `enqueue(varname, target_ptr)` → `commit()` (and the symmetric `soca_io_writer`). Implementation opens/closes the netCDF file each commit (no handle cache — keeps LETKF memory bounded) and currently fans out via PE 0 `nf90_get_var` + `mpp_broadcast` / collects via `mpp_gather` on writes. Helpers: `soca_io_file_exists`, `soca_io_var_exists`. The writer holds raw pointers into caller buffers, so callers must keep those buffers alive (and declare them `target`) until `commit()`. `soca_genfilename` now appends `.nc` explicitly (previously implicit via FMS) — existing test/YAML names already include the suffix, so this is correctness-restoring, not a breaking change. No new YAML keys. Motivation: unblock per-PE ensemble I/O (PE i reads member i alone) that FMS's collective `fms_io_mod` semantics made impossible. MOM6 restart format is still used for state files. `readNcAndInterp.h` provides generic NetCDF interpolation; `MLBalance/KEmul/IceEmul` uses direct NetCDF C API calls.
+State, Geometry, and Balance restarts read/write through `soca_io_mod` (`src/soca/IO/`), a register-then-commit API: `soca_io_reader%init(filename)` → repeated `enqueue(varname, target_ptr)` → `commit()` (and the symmetric `soca_io_writer`). Each commit opens/closes the netCDF file (no handle cache, which keeps LETKF memory bounded); reads fan out via PE 0 `nf90_get_var` + `mpp_broadcast`, writes collect via `mpp_gather`. Being non-collective, it allows per-PE ensemble I/O (PE i reads member i alone). Helpers: `soca_io_file_exists`, `soca_io_var_exists`. The writer holds raw pointers into caller buffers, so callers must keep those buffers alive (and declare them `target`) until `commit()`. `soca_genfilename` appends `.nc` explicitly. State files use the MOM6 restart format. `readNcAndInterp.h` provides generic NetCDF interpolation; `MLBalance/KEmul/IceEmul` uses direct NetCDF C API calls.
 
 **CICE update-mode write**: `State::writeCice()` → `soca_state_write_cice_f90` → `soca_fields_write_cice` / `soca_fields_write_cice_rst`. Its config block takes `cice template` (the input restart, used as the template) and `output filename`. The writer byte-copies the template (`soca_io_copy_file`), then overwrites only the variables soca models, so roughly 40 unmodelled CICE variables (dynamics state, unanalysed tracers) pass through unchanged. Per-category ATLAS fields are grouped by their `io sup name` and assembled into one `(ni,nj,ncat)` buffer per CICE variable, so each restart variable is a single enqueue. Supporting `soca_io_mod` additions: `writer_init(..., template)`, `writer_commit_update`, `write_var_strided`. The generic `write_rst` path knows nothing about update mode.
 
@@ -202,23 +201,21 @@ Default variables (from `ModelData`): sea water temperature, salinity, SSH, east
 | `soca_tlm_toolbox.x` | `TLMToolbox` (TLM verification) |
 | `soca_ice_emulator.x` | Ice emulator training (Torch, conditional) |
 
-`AnalysisPostproc`'s ice postprocessing runs `PostProcessIce` per ensemble member instead of a `Soca2Cice` variable change (PR #1246), a breaking YAML change: `analysis postprocessing:` now takes `pattern` plus a `postprocess ice:` block directly, replacing the old `sea ice variable change:` sub-block. `pattern` (e.g. `"%mem%"`) is substituted per member into `postprocess ice`, in practice only inside `cice restart: input:`/`output:`.
-
-PR #1244: `AnalysisPostproc`'s `set increment variables to zero` no longer requires the named variables to be a subset of the increment variables: variables not already present are added to the increment (via `Increment::updateFields`) before zeroing, so zero-out variables need not appear in the increment-variables list. Relatedly, `soca::State`'s increment-add path now skips (with a warning) increment variables absent from the state instead of failing.
+`AnalysisPostproc` (`soca_anpproc.x`) runs `PostProcessIce` per ensemble member: `analysis postprocessing:` takes `pattern` plus a `postprocess ice:` block, and `pattern` (e.g. `"%mem%"`) is substituted per member into `postprocess ice`, in practice only inside `cice restart: input:`/`output:`. (`docs/postproc_application.md` still shows a stale `sea ice variable change:` sub-block.) Its `set increment variables to zero` list need not be a subset of the increment variables: missing ones are added via `Increment::updateFields` before zeroing.
 
 ### Increment QC (`Utils/incrqc/`)
 
-`soca::incrqc::qcIncrement` (used by `AnalysisPostproc`/`soca_ensanpproc.x` under `increment postprocessing: bounds check:`, and documented in `docs/postproc_application.md`) bounds/filters an increment before it's applied. PR #1262 made every stage independently optional and gated on the presence of its own YAML key — nothing runs by default:
-- `steric variable change` — replaces the SSH increment with a steric-height increment, then clamps it via `absolute steric increment max` (default 10.0 m, effectively no limit)
+`soca::incrqc::qcIncrement` (used by `AnalysisPostproc`/`soca_anpproc.x` under `increment postprocessing: bounds check:`, and documented in `docs/postproc_application.md`) bounds/filters an increment before it's applied. Every stage is independently optional and runs only if its own YAML key is present; nothing runs by default:
+- `steric variable change`: replaces the SSH increment with a steric-height increment, then clamps it via `absolute steric increment max` (default 10.0 m, effectively no limit)
 - `coastal increment filter`
 - `stability check`
-- `state bounds` — now accepts **any** variable as a `[min, max]` pair (previously hardcoded to T/S and always required); bounds naming a non-increment variable are warned and ignored (typo catch), invalid pairs throw `eckit::UserError`; each enabled stage pre-validates its required increment/background variables (`sea_water_cell_thickness` always) before mutating anything, and clamp counts are MPI-reduced and logged per variable
-- `freezing point floor`: keeps open-water analysis temperature above freezing; keys `open water margin`, `min background excess`, `ice threshold`, `salinity coefficient`, `pressure coefficient` (#1279)
+- `state bounds`: accepts **any** variable as a `[min, max]` pair; bounds naming a non-increment variable are warned and ignored (typo catch), invalid pairs throw `eckit::UserError`; each enabled stage pre-validates its required increment/background variables (`sea_water_cell_thickness` always) before mutating anything, and clamp counts are MPI-reduced and logged per variable
+- `freezing point floor`: keeps open-water analysis temperature above freezing; keys `open water margin`, `min background excess`, `ice threshold`, `salinity coefficient`, `pressure coefficient`
 
 No stage configured leaves the increment untouched (plus a warning). Full schema: `src/soca/Utils/incrqc/README.md`. Regression coverage: `testinput/ensanpproc_ensda.yml` exercises a bounds-only config.
 
 ## Tests
 
-15 test executables in `test/executables/` (Geometry, GeometryIterator, GetValues, State, Increment, LinearModel, VariableChange, ObsLocalization, IcePhysics, …). Test data in `test/Data/` (grids: 36×17×25 and 72×35×25, MOM6 restart format). Categories: variational DA (3dvar/3dhyb/4dvar), ensemble (letkf/getkf), forecasts, H(x), linear model, variable transforms, dirac diagnostics, ensemble utilities, ML balance training. `test_soca_getkf` carries label `ci_oneapi_disable` (MKL `?syevd` FPE under oneAPI, #1276); `soca_add_test` accepts `LABELS`.
+15 test executables in `test/executables/` (Geometry, GeometryIterator, GetValues, State, Increment, LinearModel, VariableChange, ObsLocalization, IcePhysics, …). Test data in `test/Data/` (grids: 36×17×25 and 72×35×25, MOM6 restart format). Categories: variational DA (3dvar/3dhyb/4dvar), ensemble (letkf/getkf), forecasts, H(x), linear model, variable transforms, dirac diagnostics, ensemble utilities, ML balance training. `test_soca_getkf` carries label `ci_oneapi_disable` (MKL `?syevd` FPE under oneAPI); `soca_add_test` accepts `LABELS`.
 
-CICE-postprocessing tests: `soca2cice_new`, `soca2cice_new_freeboard`, `soca2cice_new_seed`, `soca2cice_new_bgfallback`, `soca2cice_new_keepvolume` (`concentration increment: keep volume`) all run `soca_postproc.x` on 2 PEs from `testinput/soca2cice_new*.yml`. `test_soca_icephysics` unit-tests the `IcePhysics` column helpers with no YAML/MPI/Geometry. `test_soca_postprocice_vs_soca2cice` (`test/postprocice_vs_soca2cice.sh`) diffs the legacy `Soca2Cice` restart against the `PostProcessIce` one, tolerating a bounded cell count (marginal-zone donor choice differs), and checks that unmodelled variables pass through byte-identically.
+CICE-postprocessing tests: `soca2cice_new`, `soca2cice_new_freeboard`, `soca2cice_new_seed`, `soca2cice_new_bgfallback`, `soca2cice_new_keepvolume` (`concentration increment: keep volume`) all run `soca_postproc.x` on 2 PEs from `testinput/soca2cice_new*.yml`. `test_soca_icephysics` unit-tests the `IcePhysics` column helpers with no YAML/MPI/Geometry. `test_soca_postprocice_vs_soca2cice` (`test/postprocice_vs_soca2cice.sh`) diffs the `Soca2Cice` restart against the `PostProcessIce` one, tolerating a bounded cell count (marginal-zone donor choice differs), and checks that unmodelled variables pass through byte-identically.

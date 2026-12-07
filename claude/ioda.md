@@ -1,6 +1,6 @@
 # IODA (JEDI Interface for Observation Data Access)
 
-> Last updated against commit `5fcd3779` (2026-11-30). Run `cd bundle/ioda && git log --oneline 5fcd3779..HEAD` to see what changed since.
+> Last updated against commit `9b1f47d3` (2026-12-07). Run `cd bundle/ioda && git log --oneline 9b1f47d3..HEAD` to see what changed since.
 >
 > **Covers:** ObsSpace, ObsVector, ObsDataVector, Distribution (RoundRobin/Halo/Inefficient), ObsIterator, DistributionUtils (dot_product, missing-value handling), ioda_engines two-layer design, ObsGroup, ObsStore, HDF5/in-memory/ODB/BUFR backends, OSDF containers, `observations:`/`observers:` YAML shape, ObsSpace Fortran and Python bindings.
 
@@ -112,11 +112,11 @@ obs space:
 
 ### I/O Pool Modes
 
-Reader pool factory keys: `SinglePool`, `SinglePoolAllTasks`, `PrepInputFiles`, `NonoverlappingPool`; writer pool: `SinglePool`.
-- **SinglePool**: a subset of ranks handle I/O, others send/receive data via MPI
-- **SinglePoolAllTasks**: like SinglePool but all ranks participate in the I/O pool
-- **PrepInputFiles**: preprocessing mode that splits large input files for parallel reads
-- **NonoverlappingPool**: I/O ranks each own a disjoint file/rank range. Gotcha: `NonoverlappingReaderPool` must all-reduce `globalNlocs_` *before* `ioReadGroup` (it drives Location chunk sizing in `readerCreateVariable`), while `sourceNlocs_` stays per-rank until after; getting the order wrong hangs nc4 file close on `obsdataout`.
+The default build registers one reader pool, `SinglePoolAllTasks`, and one writer pool, `SinglePool`. `reader name` (default `SinglePoolAllTasks`) applies only to the ObsGroup container; the OSDF reader ignores it.
+- **SinglePoolAllTasks** (reader): all ranks participate in the I/O pool
+- **SinglePool** (writer): a subset of ranks handle I/O, others send/receive data via MPI
+
+The deprecated `SinglePool`, `NonoverlappingPool`, and `PrepInputFiles` readers, plus `ioda-buildInputFileSet.x`, build only with `-DIODA_ENABLE_DEPRECATED_READER_POOLS=ON` (CMake warns when it is on). Requesting one of those readers in a default build throws `eckit::BadParameter` pointing to the OSDF reader.
 
 `ObsIoPool::poolSize()` is valid on *all* ranks (`commPool().size()` is misleading off-pool).
 

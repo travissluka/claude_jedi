@@ -69,7 +69,8 @@ Refresh this section as part of `/update-repos`.
 | Repo | Unique CMake flags |
 |------|---------------------|
 | **oops** | `ENABLE_LORENZ95_MODEL` (ON), `ENABLE_QG_MODEL` (ON), `ENABLE_MKL` (ON), `ENABLE_GPTL` (OFF) |
-| **ioda** | `BUILD_PYTHON_BINDINGS` (ON if pybind11 found), `ENABLE_IODA_DOC` (OFF), `OPENMP` (ON). Requires CMake ≥3.23 (uses `file(COPY_FILE)` / `file(CREATE_LINK)`). |
+| **ioda** | `BUILD_PYTHON_BINDINGS` (ON if pybind11 found), `ENABLE_IODA_DOC` (OFF), `OPENMP` (ON), `DEPRECATED_READER_POOLS` (ecbuild feature, OFF; `-DIODA_ENABLE_DEPRECATED_READER_POOLS=ON` builds the legacy SinglePool / NonoverlappingPool / PrepInputFiles readers and `ioda-buildInputFileSet.x`, and enables the tests in `test/deprecated_reader_pools.cmake`). Requires CMake ≥3.23 (uses `file(COPY_FILE)` / `file(CREATE_LINK)`). |
+| **ufo** | `ENABLE_UFO_DOC` (OFF), `ROPP_ARO` (OFF; adds `-Dropp_aro` for airborne RO in BndROPP2D), `ROPP_PRO` (OFF; builds the polarimetric `GnssroDiffPhaseROPP2D` operator, as stubs with no tests if ropp-ufo is absent). `ROPP_ARO` needs ropp-ufo. |
 | **saber** | `ENABLE_BUMP` (ON), `ENABLE_MGBF` (ON), `ENABLE_QUENCH` (ON, pseudo-model testbed), `ENABLE_MKL` (ON), `OPENMP` (ON). Conditional blocks: Bifourier/FastLAM require FFTW; Bifourier can alternatively use ECTRANS+transi; GSI requires gsibec; SpectralB requires atlas TRANS or ECTRANS. `ENABLE_TORCH` (OFF) + `VENV_DIR` create one shared python/torch venv. `ATLAS_VERSION_46_OR_GREATER` gates SMV-interp blocks. |
 | **fv3-jedi** | `FV3_FORECAST_MODEL` (GEOS \| UFS \| FV3CORE), `FV3_PRECISION` (DOUBLE default \| SINGLE) |
 | **mpas-jedi** | Requires MPAS 8.0 `core_atmosphere` component |

@@ -16,11 +16,14 @@ class ModelFactory {
     return makers_;
   }
  protected:
-  explicit ModelFactory(const std::string & name) { getMakers()[name] = this; }
+  explicit ModelFactory(const std::string & name) : name_(name) { getMakers()[name] = this; }
  public:
+  virtual ~ModelFactory() { getMakers().erase(name_); }  // a destroyed maker unregisters its name
   static ModelBase<MODEL> * create(const Geometry_ &, const eckit::Configuration & config);
   // create(): reads config.getString("name"), looks it up, calls make(); throws if absent
   virtual ModelBase<MODEL> * make(const Geometry_ &, const eckit::Configuration &) = 0;
+ private:
+  std::string name_;
 };
 
 template <class MODEL, class T>
@@ -51,7 +54,7 @@ A single static Maker object registers a type. The Maker constructor calls the F
 static ModelMaker<MODEL, IdentityModel<MODEL>> makerIdentityModel_("Identity");
 ```
 
-Model repos with several models keep a second, repo-internal factory behind one oops-level entry: `instantiateModelFactory` registers `interface::Model<MODEL>` under every name in `MODEL::Model::names()`, and fv3-jedi's `ModelWrapper` then dispatches through `fv3jedi::ModelFactory` (`static ModelMaker<ModelFV3LM> makerfv3jedilm_("FV3LM");` in `ModelFV3LM.cc`).
+Model repos with several models keep a second, repo-internal factory behind one oops-level entry: `instantiateModelFactory` calls `MODEL::registerModels()`, in which each model repo registers its own `ModelMaker<MODEL, interface::Model<MODEL, IMPL>>` makers (fv3-jedi's `Traits.cc` registers `interface::Model<Traits, ModelWrapper>` under `FV3LM`, `GEOS`, `PSEUDO`, `UFS`), and fv3-jedi's `ModelWrapper` then dispatches through `fv3jedi::ModelFactory` (`static ModelMaker<ModelFV3LM> makerfv3jedilm_("FV3LM");` in `ModelFV3LM.cc`).
 
 ## YAML Dispatch
 
@@ -139,7 +142,7 @@ Some factories are populated by the oops application itself rather than the main
 | Factory | Registered Types | YAML Key |
 |---------|-----------------|----------|
 | `CovarianceFactory<MODEL>` | `"ensemble"`, `"hybrid"`, `MODEL::nameCovar()`, `"SABER"` (from saber) | `covariance model:` |
-| `ModelFactory<MODEL>` | `"Identity"`, `"PseudoModel"`, `MODEL::Model::names()` | `name:` |
+| `ModelFactory<MODEL>` | `"Identity"`, `"PseudoModel"`, whatever `MODEL::registerModels()` registers | `name:` |
 | `LinearModelFactory<MODEL>` | `"Identity"`, `"HTLM"`, model-specific | `name:` |
 | `LocalizationFactory<MODEL>` | model-specific (e.g. `"QG"`), `"SABER"` (from saber) | `localization method:` |
 

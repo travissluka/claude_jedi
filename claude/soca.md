@@ -1,6 +1,6 @@
 # SOCA (Sea-ice, Ocean, and Coupled Assimilation)
 
-> Last updated against commit `ce384e21` (2026-11-30). Run `cd bundle/soca && git log --oneline ce384e21..HEAD` to see what changed since.
+> Last updated against commit `9c45c807` (2026-12-07). Run `cd bundle/soca && git log --oneline 9c45c807..HEAD` to see what changed since.
 >
 > **Covers:** soca::Traits, soca::{Geometry,State,Increment,ModelOceanIceEmulator,LinearModelOceanIceEmulator,VariableChange}, ObsLocRossby, SABER SOCA blocks (BkgErrFilt, ParametricOceanStdDev, MLBalance), MOM6 restart format, Icepack sea-ice, `soca::PostProcessIce` + `soca::icephysics` CICE-restart postprocessing, `soca::incrqc::qcIncrement` increment QC, KEmul/IceEmul ML emulators, opaque-handle Fortran pattern (F90geom/F90flds/F90iter/F90model/F90bmat), `soca_io_mod` direct-netCDF reader/writer, `soca_write_jacobian_mod` balance-Jacobian dump.
 
@@ -18,7 +18,6 @@ Build/test quirks (FMS, GSL-lite, MOM6/Icepack externals, Torch/MLBalance) in `c
 | GeometryIterator | `soca::GeometryIterator` |
 | State | `soca::State` |
 | Increment | `soca::Increment` |
-| Model | `soca::ModelOceanIceEmulator` |
 | LinearModel | `soca::LinearModelOceanIceEmulator` |
 | Covariance | `soca::ErrorCovariance` (empty stub; SABER provides B) |
 | VariableChange | `soca::VariableChange` |
@@ -30,7 +29,7 @@ Build/test quirks (FMS, GSL-lite, MOM6/Icepack externals, Torch/MLBalance) in `c
 | ModelAuxCovariance | `soca::ModelBiasCovariance` |
 | ModelData | `soca::ModelData` |
 
-`Traits` also defines an empty `static void registerNorms() {}`.
+`Traits` also defines `static void registerNorms() {}` and `static void registerModels()` (`Traits.cc`), which registers `interface::Model<Traits, ModelOceanIceEmulator>` as `ModelOceanIceEmulator`.
 
 ## Source Layout (`src/soca/`)
 

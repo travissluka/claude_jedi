@@ -1,6 +1,6 @@
 # UFO (Unified Forward Operators)
 
-> Last updated against commit `6ad2c358` (2026-11-30). Run `cd bundle/ufo && git log --oneline 6ad2c358..HEAD` to see what changed since.
+> Last updated against commit `fa948b68` (2026-12-07). Run `cd bundle/ufo && git log --oneline fa948b68..HEAD` to see what changed since.
 >
 > **Covers:** ObsOperator, LinearObsOperator, CompositeObsOperator, GeoVaLs, SampledLocations, ObsFilters, ObsBias, ObsDiagnostics, ObsError (Diagonal/WithinGroupCov/CrossVarCov/DiagonalInvGamma/Diffusion), ObsLocalization (Hor/HorGC99/HorSOAR/VertLocalization/Obs3DLocalization), QCflags, ObsFunctions, SuperOb filter + superob algorithms, VarBC cold start, variable transforms, FilterBase, QCmanager (see also `ufo-filter-lifecycle.md`), ObsTraits, CRTM/RTTOV integration.
 
@@ -68,9 +68,10 @@ Each subdirectory (e.g. `crtm/`, `rttov/`, `gnssro/`, `identity/`, `vertinterp/`
 - `linear obs operator` accepts `nullify jacobian params`: list of `{variable, channels}` (variable must be in `Absorbers`; `channels` is an int-set string like `1, 5-10`) whose Jacobians are zeroed in TL/AD.
 - Near-surface wind GeoVaLs: `wind_speed_at_10m` + `wind_to_direction_at_10m` (direction blown toward), or `eastward_wind_at_10m` / `northward_wind_at_10m` for `SurfaceWindGeoVars: uv`.
 - `ShareCoefficients` (default true) keeps coefficients loaded and shared across CRTM operators; `false` loads per call. Test: `test/ufo/ObsOperatorShared.h`.
+- `ProfilesPerBatch` (optional int, in `obs options`): profiles per CRTM call; unset means derived from a memory estimate.
 - **ExtinctionCoefficientProfileCRTM** (`ObsExtCoeffProfCRTM`): lidar-style extinction profile on CRTM. Params are exactly `ObsRadianceCRTMParameters`; the obs space must be grouped into records (`obsgrouping: group variables: [sequenceNumber]`), one path per record, channels select wavelengths. Forward only.
 
-**RTTOV** (`rttov/`): supports RTTOV v13 and v14, selected at build time. v14 lives under `rttov/CPP/v14/` (C++ via `rttovcpp_interface.h`) and `rttov/Fortran/v14/` (`ufo_radiancerttov_mod`, `ufo_radiancerttov_tlad_mod`, `ufo_radiancerttov_utils_mod`, `ufo_reconradop_mod`). The C++ operator `RTTOVCPP` supports all-sky: `use hydrometeors` (default false) plus `hydrometeor variables` (GeoVaLs names); hydrotable read from `<CoefPath>/rttov_hydrotable_<SensorID>.dat`. TL/AD includes Jacobians for active hydrometeors (`rttovcpp_activeHydrometeors`; cloud fraction is input only) and handles empty chunks and sparse profile IDs after rejections. Test: `amsua_rttovcpp_allsky_v14.yaml`.
+**RTTOV** (`rttov/`): supports RTTOV v13 and v14, selected at build time. v14 lives under `rttov/CPP/v14/` (C++ via `rttovcpp_interface.h`) and `rttov/Fortran/v14/` (`ufo_radiancerttov_mod`, `ufo_radiancerttov_tlad_mod`, `ufo_radiancerttov_utils_mod`, `ufo_reconradop_mod`). The C++ operator `RTTOVCPP` supports all-sky: `use hydrometeors` (default false) plus `hydrometeor variables` (GeoVaLs names); hydrotable read from `<CoefPath>/rttov_hydrotable_<SensorID>.dat`. TL/AD includes Jacobians for active hydrometeors (`rttovcpp_activeHydrometeors`; cloud fraction is input only) and handles empty chunks and sparse profile IDs after rejections. Test: `amsua_rttovcpp_allsky_v14.yaml`. The Fortran v14 path skips (with a warning) non-sea profiles whose atlas emissivity lookup fails or gives values outside (0, 1] (`ufo_rttov_init_atlas_emissivity`); test `mtgirs_rttov_atlas_rejection_v14.yaml`.
 
 **Radar**:
 - **PPRO** (`radarpolarimetric/ppro/`, `ObsPPRO`): dual-pol variables (Zhh / ZDR / KDP / ρhv) from model microphysics. `polarimetric operator`: `Zhang21` (exponential PSD, T-matrix) or `TCWA2` (gamma PSD, Rayleigh); `microphysics option` (Thompson default) plus melting / Dm-tuning params. Shared microphysics config in `operators/radarshared/` (`MicrophysicsOptions.h`), also used by `radarreflectivity/directZDA`.
@@ -87,6 +88,8 @@ Each subdirectory (e.g. `crtm/`, `rttov/`, `gnssro/`, `identity/`, `vertinterp/`
 - **Aerosols**: `AodMassFraction` has TL/AD for the UKCA dust model; `AodExt` takes `model extinction units coeff` (default 1, e.g. 1000 for km-1 to m-1).
 - **SfcCorrected**: TL/AD covers 2 m temperature (`airTemperatureAt2M`).
 - **GroundgnssMetOffice** (`groundgnss/ZenithTotalDelayMetOffice/`): FOV averaging via `num_fov` (1 = off, or 9) and `fov_radius` (km, default 25).
+- **GnssroDiffPhaseROPP2D** (`gnssro/DiffPhaseROPP2D/`): polarimetric RO differential phase via ROPP 2D, with TL/AD. `obs options`: `use_compress` (0), `n_horiz` (31, odd), `top_2d` (km, 20), `dtheta` (rad), `spline_interp` (false), `i_spline` (2), `produce_hydro` (false; hydrometeor-contribution diagnostics). Compiled only with `-DROPP_PRO=ON` (stubs if ropp-ufo is absent); tests `opr_`/`linopr_gnssrodphaseropp2d` need both.
+- **GnssroBndROPP1D / GnssroBndROPP2D**: also take `spline_interp` / `i_spline` when compiled with the `ropp_pro` cpp macro (`-Dropp_pro`; the `ROPP_PRO` CMake option does not set it).
 - **BackgroundError operators** (`backgrounderroridentity/`, `backgrounderrorvertinterp/`): interpolate background-error GeoVaLs to obs locations. `ObsBackgroundErrorVertInterp` takes optional `error scaling field` / `error scaling field group` (scale by an obs-space variable); missing values propagate.
 
 ### Filters (`src/ufo/filters/`)
@@ -124,11 +127,13 @@ Notable keys and behaviors:
 - `ProfileVerticalSmoothing`: per-profile local polynomial regression with height-dependent widths.
 - `SymmCldImpact`: Harnisch et al. (2016) when `btlim` is set, else Okamoto et al. (2014).
 - `ObsErrorFactorTopoRad`: required `sensor: infrared | microwave`, optional `height groups` list of `{channels, height}`; channels in no group keep factor 1.
+- `ObsErrorFactorConventional`: GSI `errormod` inflation for dense profiles, factor `sqrt(2*window/(dpAbove+dpBelow))` from pressure spacing to the nearest usable ob above/below (each capped at the window). Profiles must be grouped and sorted by descending pressure. Keys: required `inflate variables`; `test QCflag` (default filter flags), `test QCthreshold` (3, PreQC only), `distance threshold` (m, 0 = off), `height interval` (500 m), `reference temperature` (273 K), `pressure fraction` (0.02), `pressure` (`ObsValue/pressure`).
 - `ObsErrorFactorDensity`: GSI-style inflation for dense aircraft obs, counting QC-passing obs in a space-time cylinder across ranks.
 - `ModelLevelsBelowSurface`: GSI `rlow`. `ModelLevelIndex`: `select closest model index`, `invert model index`, `index model levels from one`.
 - `LocationToObsSpace`: `label type: global location` (default) or `in-record location` (0-based).
 - `PropagateOneValuePerRecord`: copies `variable to propagate` at `in-record location of value to propagate` (negative counts from end) to the whole record; optional `propagate to companion as well` with `propagation direction: from original | from extended`.
 - `StableLayersCloudTopPressure`: keys `stable denominator`, `relative humidity denominator as a fraction`.
+- All five `ModelHeightAdjusted*` functions (AirTemperature, SpecificHumidity, RelativeHumidity, MarineWind, WindVectorComponent) take `skip derived` (default false): read `ObsValue` even when a `DerivedObsValue` exists, so repeated adjustments don't compound.
 - `ModelHeightAdjustedSpecificHumidity`: holds RH fixed while temperature is height-adjusted. Keys: `observed specific humidity variable`, `observed temperature variable`, `adjusted temperature variable`, `station pressure variable`, `model surface pressure variable` (fallback where station pressure is missing).
 - `ModelHeightAdjustedAirTemperature`: `observed variable` (`name`, default `ObsValue/airTemperatureAt2M`), `model height` (`from: terrain | lowestModelLevel`, `offset in meters`), `temperature lapse rate in K/km` (`scheme: constant` with `value`, default 6.5; or `scheme: local` from model levels `level1`/`level2`, 1-based from surface, optional `bounds: {minvalue, maxvalue}`).
 

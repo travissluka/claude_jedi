@@ -1,6 +1,6 @@
 # PyIRI-JEDI
 
-> Last updated against commit `d2a0cf6f` (2026-11-30). Run `cd bundle/pyiri-jedi && git log --oneline d2a0cf6f..HEAD` to see what changed since.
+> Last updated against commit `e9884fa7` (2026-12-07). Run `cd bundle/pyiri-jedi && git log --oneline e9884fa7..HEAD` to see what changed since.
 >
 > **Covers:** pyiri::Traits, PyIRI Python submodule, ObsSpacePyiri, ObsIterator, FieldsPyiri/StatePyiri, LETKF for ionosphere, field-line tracing, VTEC/slant TEC/electron density obs, CFFI Python↔Fortran bindings, custom interpolators for field-aligned geometry, SI density units, background/ensemble builder scripts.
 
@@ -32,7 +32,7 @@ Build/test quirks (Python 3.5+, CFFI, PyIRI submodule) in `claude/build-and-test
    - Geovals/H(x) file writers: `geovals_writer.py` (`get_vtec`, `get_slant_tec`, `get_path_latitude`/`get_path_longitude`, `read_obslocs_from_file`, `get_times_and_tinds`, `add_tracer_args`, `get_obs_parameters`) and `ensemble_tec_writer.py`, which writes an ensemble TEC/H(x) file for slant-path obs so LETKF can run with `read HX from disk`. For OSDF, output uses a `Location` dimension (not `nlocs`) and adds `nlevs`/`nion` coordinate variables; `nion` is created only when the input has it
 
 3. **C++ JEDI Model**: `src/pyiri-jedi/Model/`
-   - Full OOPS model implementation (~35 headers, ~26 .cc files)
+   - OOPS model-interface implementation (~34 headers, ~25 .cc files)
    - Custom observation operators (not just UFO)
    - Custom interpolators for field-aligned geometry
 
@@ -61,6 +61,9 @@ Both expose Python interfaces via CFFI builders in `python/pyiri_jedi/`. `python
 
 ## Core C++ Classes (`src/pyiri-jedi/Model/`)
 
+### Traits
+- `PyiriTraits` (`PyiriTraits.h`) and `PyiriTraitsUfo` (`PyiriTraitsUfo.h`) define no `Model` typedef (pyiri-jedi has no forecast model class) and provide an empty `static void registerModels()`
+
 ### State & Geometry
 - `StatePyiri`: ionospheric state container; declares `friend class IncrementPyiri` so `accumul()` can reach `xx.fields_`
 - `IncrementPyiri`: state increments for DA. `+=`, `-=`, `*=`, `=`, `zero()`, `zero(DateTime)`, `ones()`, `random()`, `norm()`, `sqrt()`, `accumul()`, `schur_product_with()`, `dot_product_with()`, `write()`, and serialize/deserialize are implemented; `dirac()` throws `NotImplemented`. oops EnKF methods: see [cross-repo-interactions.md](cross-repo-interactions.md#state); all backed by `FieldsPyiri`, whose `schur_quotient_with` throws on divide by zero. There is also a geometry-resize-style constructor `IncrementPyiri(const GeometryPyiri&, const IncrementPyiri&)` that only asserts the dimensions match; it does **not** interpolate.
@@ -75,7 +78,7 @@ Both expose Python interfaces via CFFI builders in `python/pyiri_jedi/`. `python
 - `ObsOpPointPyiri`: point observations at arbitrary locations
 - `ObsOpVtecPyiri`: Vertical Total Electron Content integration
 - `ObsOperatorTLAD`: tangent linear/adjoint operators
-- `ObsSpacePyiri`, `ObsVecPyiri`, `ObsDataPyiri`: obs containers. `ObsSpacePyiri` derives from `util::Printable`, owns `timeWindow()`, exposes `begin()`/`end()` returning `ObsIterator`, and `redistribute()` throws `NotImplemented`. `ObsDataPyiri::read(name)` loads from the obs space. `ObsVecPyiri(obsdb, name)` with a name other than the obs values/errors reads a vector previously saved to obsdb (e.g. `EffectiveError0`)
+- `ObsSpacePyiri`, `ObsVecPyiri`, `ObsDataPyiri`: obs containers. `ObsSpacePyiri` derives from `util::Printable`, owns `timeWindow()`, exposes `begin()`/`end()` returning `ObsIterator`, `redistribute()` throws `NotImplemented`, and `removeGroups(names)` erases the named entries from `obsdb_`. `ObsDataPyiri::read(name)` loads from the obs space. `ObsVecPyiri(obsdb, name)` with a name other than the obs values/errors reads a vector previously saved to obsdb (e.g. `EffectiveError0`)
 - `ObsIterator`: forward iterator over observations, dereferences to `eckit::geometry::Point3` locations (stub)
 - `ObsLocNull`: null obs localization (returns 1.0) via both `GeometryPyiriIterator` and `Point3`/`Point3` overloads, matching the ufo/oops `ObsLocalization` interface
 - `ObsErrorPyiri`: observation error covariance
@@ -158,7 +161,7 @@ VTEC tests via UFO `PathSum` (`testinput/hofx3d_vertical_tec.yaml`, `path type: 
 
 | Directory | Language | Purpose |
 |-----------|----------|---------|
-| `src/pyiri-jedi/Model/` | C++ | OOPS model implementation (35 headers) |
+| `src/pyiri-jedi/Model/` | C++ | OOPS model-interface implementation (34 headers) |
 | `src/pyiri-jedi/mains/` | C++ | Executable entry points |
 | `src/tracegrid_geomag/` | Fortran + C wrapper | Geomagnetic field-line tracing |
 | `src/tracegrid_structured/` | C++ | Structured grid interpolation |

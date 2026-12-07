@@ -1,6 +1,6 @@
 # FV3-JEDI
 
-> Last updated against commit `df8de5fe` (2026-11-30). Run `cd bundle/fv3-jedi && git log --oneline df8de5fe..HEAD` to see what changed since.
+> Last updated against commit `ef443c9e` (2026-12-07). Run `cd bundle/fv3-jedi && git log --oneline ef443c9e..HEAD` to see what changed since.
 >
 > **Covers:** fv3jedi::Traits, fv3jedi::{Geometry,State,Increment,Model,LinearModel,VariableChange,LinearVariableChange,ModelBias,ModelData}, FV3_FORECAST_MODEL backends (GEOS/UFS/FV3CORE), cubed-sphere geometry, LAM support, FV3LM linear model, GFS/GEOS I/O backends, FV3-JEDI/FMS interop, opaque-handle Fortran pattern, VertRemap (lapse-rate vertical remap after horizontal interpolation).
 
@@ -19,7 +19,6 @@ Maps all oops abstract types to fv3jedi implementations:
 | Geometry | `fv3jedi::Geometry` |
 | State | `fv3jedi::State` |
 | Increment | `fv3jedi::Increment` |
-| Model | `fv3jedi::ModelWrapper` |
 | LinearModel | `fv3jedi::Tlm` |
 | Covariance | `fv3jedi::ErrorCovariance` |
 | VariableChange | `fv3jedi::VariableChange` |
@@ -27,7 +26,7 @@ Maps all oops abstract types to fv3jedi implementations:
 | LocalInterpolator | `oops::UnstructuredInterpolator` |
 | ObsLocalization | `ufo::ObsLocalization` |
 
-`Traits` also defines an empty `static void registerNorms() {}`.
+`Traits` also defines `static void registerNorms() {}` and `static void registerModels()` (`Utilities/Traits.cc`), which registers `interface::Model<Traits, ModelWrapper>` under `FV3LM`, `GEOS`, `PSEUDO`, `UFS`.
 
 ## Source Layout (`src/fv3jedi/`)
 

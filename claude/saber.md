@@ -1,8 +1,8 @@
 # SABER (System for Atmospheric and Boundary Layer Error Representation)
 
-> Last updated against commit `942bc395` (2026-11-30). Run `cd bundle/saber && git log --oneline 942bc395..HEAD` to see what changed since.
+> Last updated against commit `7aa85d6b` (2026-12-07). Run `cd bundle/saber && git log --oneline 7aa85d6b..HEAD` to see what changed since.
 >
-> **Covers:** CentralBlockBase, CentralBlockWrapper, OuterBlockBase, BlockParametersBase, BlockChainBase/BlockChainFactory, ParametricBlockChain, EnsembleBlockChain (incl. scale-dependent localization), HybridBlockChain, OuterBlockChain, BUMP_NICAS, Diffusion/DiffusionImpl/DiffusionFilter, FastLAM, Bifourier (incl. BifourierCovarianceImpl/BifourierSpectralConverter/BifourierAnalyticalFilter/BifourierCovarianceSqrt), SpectralCovariance/Correlation/AnalyticalCorrelation, MGBF_Covariance, StdDev, GeographicalMask, ShadowLevels, VertLoc, DuplicateVariables, ID, GaussToCS, VaderBlock, TorchBalance, GSIBlockChain, QUENCH testbed, ErrorCovariance<MODEL>, ErrorCovarianceToolbox, ProcessPerts, Localization, multiply/multiplyAD/leftInverseMultiply/multiplySqrt/variance, direct/iterative calibration, dirac tests, CoupledErrorCovariance.
+> **Covers:** CentralBlockBase, CentralBlockWrapper, OuterBlockBase, BlockParametersBase, BlockChainBase/BlockChainFactory, ParametricBlockChain, Normalization, EnsembleBlockChain (incl. scale-dependent localization), HybridBlockChain, OuterBlockChain, BUMP_NICAS, Diffusion/DiffusionImpl/DiffusionFilter, FastLAM, Bifourier (incl. BifourierCovarianceImpl/BifourierSpectralConverter/BifourierAnalyticalFilter/BifourierCovarianceSqrt), SpectralCovariance/Correlation/AnalyticalCorrelation, MGBF_Covariance, StdDev, GeographicalMask, ShadowLevels, VertLoc, DuplicateVariables, ID, GaussToCS, VaderBlock, TorchBalance, GSIBlockChain, QUENCH testbed, ErrorCovariance<MODEL>, ErrorCovarianceToolbox, ProcessPerts, Localization, multiply/multiplyAD/leftInverseMultiply/multiplySqrt/variance, direct/iterative calibration, dirac tests, CoupledErrorCovariance.
 
 ## Overview
 
@@ -43,6 +43,7 @@ Configuration base: `BlockParametersBase`; every block specifies `saber block na
 **`ParametricBlockChain`**: static covariance.
 - Optional outer blocks + one central block. Keys: `saber central block`, `saber outer blocks`, `time covariance` (`univariate` | `duplicated`, default; with `duplicated` only time-comm rank 0 builds the central block)
 - Injects `time communicator rank` / `time communicator size` (from `fset4dXb.commTime()`) into the block config for block I/O only. BUMP forwards them to its namelist; with time size >1, NetCDF files get a `_time_<size>-<rank>` suffix (per-time-slot files in 4D runs).
+- Optional `normalization:` key builds `saber/blocks/Normalization`: either `mode: one factor per level and per variable` with a `dirac:` point (`lon`/`lat`), which sets each factor to `1/√(B at that point)`, or `read:` (file list, optional `parallel IO`); optional `write:`. The factor is applied in `multiply`, `randomize`, `multiplySqrt`/`multiplySqrtAD`, and `variance()`. Tests `dirac_normalization_1`/`_2`.
 
 **`EnsembleBlockChain`**: ensemble-based covariance.
 - Keys: `ensemble`, `localization`, `ensemble transform`, `inflation field`, `inflation value`, `denominator for normalizing ensemble covariance`
@@ -135,7 +136,7 @@ Pseudo-model (not a block) for testing SABER blocks on any ATLAS grid. Implement
 | Block | Purpose |
 |-------|---------|
 | `ID` | Identity (central `IDCentral` + outer `IDOuter`) |
-| `StdDev` | Standard deviation scaling from profile/ATLAS/model files; iterative calibration. Global multiplier key `scale factor`. Per-variable `standard deviations` entries take `stddev` without `read`, or `scale factor` with `read` (also applied in `variance()`) |
+| `StdDev` | Standard deviation scaling; iterative calibration. `read:`/`calibration:` take inputs `profile file`, `atlas file`, `model file`; variance filtering via `filter` (outer-block list, e.g. `BUMP_NICASFilter`), `number of iterations` (default 1), `gaussian approximation`; outputs `output {stddev,variance,filtered variance} {atlas,model} file`. Global multiplier `scale factor`. Per-variable `standard deviations` entries take `stddev` without `read`, or `scale factor` with `read` (also applied in `variance()`) |
 | `GeographicalMask` | Splits each active variable into per-mask copies `<var><suffix>`; `multiply` sums them back weighted by each mask's weight field. Weights from `mask variable` + per-mask `relational operator`/`threshold`, or from file (`input weight atlas file`/`input weight model file`; masks `input mask atlas file`/`input mask model file`; output `output weight atlas file`/`output weight model file`). Optional `mask levels`, and `filter` (outer-block list smoothing the weights, e.g. `BUMP_NICASFilter`). `masks:` list under `read:`/`calibration:` |
 | `DuplicateVariables` | Duplicates variables onto multiple vertical levels |
 | `VertLoc` / `VertLocInterp` | Vertical localization (plain / with interpolation) |
@@ -148,11 +149,11 @@ Pseudo-model (not a block) for testing SABER blocks on any ATLAS grid. Implement
 
 Largest SABER component: ~58 `.fypp` Fortran templates + C++ wrappers (`BUMP.h`, `NICAS.h`, `type_bump.h`). Blocks: `BUMP_NICAS` (Normalized Interpolated Convolution from an Adaptive Subgrid; ensemble-based correlation/localization), `PsiChiToUV`, `VerticalBalance`, `StdDev` (BUMP variant), `NICASFilter`.
 
-Configuration in `BUMPParameters.h`: general, I/O, drivers (correlation/localization/balance/moments/diagnostics), sampling, output. Top-level `verbose` (default true) silences BUMP logging when false. `drivers: write diagnostics in yaml` (default false) emits `<prefix>diag.yaml` with per-group ensemble correlation, localization, and hybrid-coefficient profiles. NICAS file names are split: `fname_nicas_in` (set by `overriding nicas file`, default `<prefix>nicas`) and `fname_nicas_out` (always `<prefix>nicas`). `type_com` halo exchanges use `Isend`/`Irecv` with only the communicating tasks when the comm graph is sparse, `Alltoallv` otherwise (bitwise identical).
+Configuration in `BUMPParameters.h`: general, I/O, drivers (correlation/localization/balance/moments/diagnostics), sampling, output. Top-level `verbose` (default true) silences BUMP logging when false. `drivers: write diagnostics in yaml` (default false) emits `<prefix>diag.yaml` with per-group ensemble correlation, localization, and hybrid-coefficient profiles. NICAS file names are split: `fname_nicas_in` (set by `overriding nicas file`, default `<prefix>nicas`) and `fname_nicas_out` (always `<prefix>nicas`). The `nicas` section's `explicit length-scales for sampling` forces sampling support radii from `horizontal length-scale for sampling` / `vertical length-scale for sampling` (requires `explicit length-scales`).
 
 ### `bifourier/`: spectral covariance via bidirectional Fourier (requires FFTW or ECTRANS)
 
-- `BifourierCovariance`: main spectral covariance, thin wrapper around `BifourierCovarianceImpl` (shared `read`/`calibration`/`profiles`/`inflation`/`correlation`/`write` params incl. `sub-ensembles size`, `half life`, `cycle index`); `BifourierAromeCovariance` variant
+- `BifourierCovariance`: main spectral covariance, thin wrapper around `BifourierCovarianceImpl` (shared `read`/`calibration`/`profiles`/`inflation`/`correlation`/`write` params incl. `sub-ensembles size`, `half life`, `cycle index`); `BifourierAromeCovariance` variant. `profiles:` entries (`variable`, `horizontal length-scales`, `vertical length-scale`, `standard-deviation`) define an analytic isotropic covariance, which cannot be written to file
 - Balance: `BifourierBalance`, `BifourierAromeBalance`; transforms: `BifourierGridToSpectral`, `BifourierSpectralToGrid`, `BifourierSpectralVorDivToGridWind`; `BifourierID` (spectral identity)
 - Outer `BifourierAnalyticalFilter` (waveband filter: `waveband min`/`waveband peak`/`waveband max`, `inverse mode`), `BifourierCovarianceSqrt` (covariance square root as a standalone transform), `BifourierSpectralConverter` (cross-resolution spectral alltoall: `nx`/`ny`/`partitioner`)
 

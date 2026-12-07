@@ -1,6 +1,6 @@
 # VADER (The VAriable DErivation Repository)
 
-> Last updated against commit `335b5541` (2026-11-30). Run `cd bundle/vader && git log --oneline 335b5541..HEAD` to see what changed since.
+> Last updated against commit `34b2c4aa` (2026-12-07). Run `cd bundle/vader && git log --oneline 34b2c4aa..HEAD` to see what changed since.
 >
 > **Covers:** Vader, RecipeBase, DefaultCookbook, VaderParameters, planVariable algorithm, _A/_B/_C recipe variants, changeVar/changeVarTraj/changeVarTL/changeVarAD, AirTemperature, DryAirDensity, HydrostaticPressure, RelativeHumidity, MoistureControl, Met Office SVP lookup tables (`src/mo/`), DustBin1MassConcentration_A, DustBin2MassConcentration_A, eval_dust_bin_mass_concentration_nl, the dust 2-mode recipes and `eval_dust_2mode_variables`, the GSI-flavor `_B` cloud recipes, `util::for_each_column`, GSW OceanConversions, adjoint dot-product test pattern, adding a new recipe.
 
@@ -61,7 +61,7 @@ Maps each output variable to a priority-ordered list of recipe names. VADER trie
 Many variables have \_A, \_B, \_C variants using different inputs or linearization approaches:
 - **AirTemperature\_A**: from potential temperature × exner function (has TL/AD)
 - **AirTemperature\_B**: from virtual temperature and specific humidity (has TL/AD)
-- **AirTemperature\_C**: from pressure and potential temperature (NL only)
+- **AirTemperature\_C**: from pressure and potential temperature, computing the Exner function itself (has TL/AD); reads `kappa` from model data, reference pressure from the `reference pressure` recipe key (default `mo::constants::p_zero`)
 
 This allows different models to use the variant matching their available state variables.
 
@@ -86,7 +86,7 @@ General JEDI name and unit conventions (suffixes, `wrt_*`, rename checklist): se
 
 **Pressure** (13): AirPressure (A/B), AirPressureAtInterface (A/B/C/D), AirPressureThickness, AirPressureExtendedUpByOne, HydrostaticExnerLevels, HydrostaticPressureLevels, LnAirPressure, LnAirPressureAtInterface, SurfaceAirPressure. `AirPressure_B` (→ `air_pressure`, mid-level) and `AirPressureAtInterface_D` (→ `air_pressure_levels`, interface) derive pressure directly from `air_pressure_at_surface` via hybrid-sigma `ak`/`bk` coefficients (`sigma_pressure_hybrid_coordinate_a/b_coefficient`): `ak[k] + bk[k]*ps` at interfaces, layer-averaged for mid-levels. This is a distinct ingredient path from the Phillips interface-based recipes.
 
-**Humidity** (9+): WaterVaporMixingRatio variants (dry/wet air, 2m), RelativeHumidity (A: Met Office SVP lookup tables from `src/mo/`, full TL/AD; B: q/qsat fraction, full TL/AD), RelativeHumidityAt2m_A, SaturationVaporPressure (A; B: Murphy-Koop 2005 liquid/ice, TL/AD), SaturationSpecificHumidity (A; B: exact `qsat = 0.622·es/(p − 0.378·es)`, TL/AD), LogDerivativeSaturationVaporPressure
+**Humidity** (10+): WaterVaporMixingRatio variants (dry/wet air, 2m; `WaterVaporMixingRatioWrtDryAir_C`: `r = q/(1-q)` from specific humidity, TL/AD), RelativeHumidity (A: Met Office SVP lookup tables from `src/mo/`, full TL/AD; B: q/qsat fraction, full TL/AD, recipe key `clip relative humidity` (default `true` clips to [0,1] with zero TL/AD where clipping is active; `false` gives unbounded `q/qsat`)), RelativeHumidityAt2m_A, SaturationVaporPressure (A; B: Murphy-Koop 2005 liquid/ice, TL/AD; recipe key `use goff-gratch table` (default `false`; `true` uses a liquid-only Goff-Gratch table at 0.1 K spacing matching fv3-jedi `qs_table`/`qsmith`, piecewise-constant TL)), SaturationSpecificHumidity (A; B: exact `qsat = 0.622·es/(p − 0.378·es)`, TL/AD), `WaterVaporMixingRatioWrtMoistAirAtSaturation_B` (→ `water_vapor_mixing_ratio_wrt_moist_air_assuming_saturation`, `qsat = eps·svp·(1 + zvir·q)/p`, depends on q so its TL/AD carries a q sensitivity; agrees with SaturationSpecificHumidity_B for saturated air, smaller for subsaturated; factory-only, not in `DefaultCookbook.h`), LogDerivativeSaturationVaporPressure
 
 **RH is a fraction, not a percentage**: `relative_humidity`, `relative_humidity_at_2m`, and `total_relative_humidity` are in fraction units (0-1), matching CCPP. `RelativeHumidityAt2m_A` (`src/vader/recipes/RelativeHumidityAt2m.h`, `_A.cc`) is the bridge recipe for percentage-unit input files: ingredient `relative_humidity_at_2m_percentage` → product `relative_humidity_at_2m`, divide by 100, full TL/AD, backed by `mo::eval_relative_humidity_at_2m_percentage_to_fraction_{nl,tl,ad}`. MIO constants in `src/mo/constants.h` are in fraction units too (`rHTBin` 0.05, `MaxRhRef` 1.5, `effectiveRNegative` 0.05, `rHTLastBinLowerLimit` derived): relevant if anything downstream hardcodes RH bin edges. The ufo counterpart is `observation relative humidity units`. Its ctest target is `vader_recipe_RelativeHumidityAt2M_A` (capital `M` in the target and YAML name, lowercase `m` in the recipe class: easy to mistype).
 
@@ -128,7 +128,7 @@ All `EffectiveRadiusOf*_A` recipes output **microns**, not metres.
 
 ### TL/AD Support
 
-Most temperature, pressure, density, and geopotential `_A` variants have TL/AD. Humidity and cloud recipes are generally NL-only. `AirPressureThickness_A`, `AirPressure_A`, `AirPressure_B`, and `AirPressureAtInterface_D` have full TL/AD. `AirTemperature_B` linearizes `T = Tv / (1 + epsilon_star*q)` with `epsilon_star = 1/epsilon - 1` and declares `trajectoryVars() = {virtual_temperature, water_vapor_mixing_ratio_wrt_moist_air}`; the whole temperature family has TL/AD except `AirTemperature_C`.
+Most temperature, pressure, density, and geopotential `_A` variants have TL/AD. Humidity and cloud recipes are generally NL-only. `AirPressureThickness_A`, `AirPressure_A`, `AirPressure_B`, and `AirPressureAtInterface_D` have full TL/AD. `AirTemperature_B` linearizes `T = Tv / (1 + epsilon_star*q)` with `epsilon_star = 1/epsilon - 1` and declares `trajectoryVars() = {virtual_temperature, water_vapor_mixing_ratio_wrt_moist_air}`; the whole temperature family has TL/AD.
 
 **Level ordering**: recipes that depend on vertical orientation honor a `levels_are_top_down` config flag. It controls the pressure-thickness sign (so `AirPressureThickness_A` returns always-positive thickness either way), the surface-level index selected by the 10m wind recipes (`EastwardWindAt10m`/`NorthwardWindAt10m` pick `0` for bottom-up vs `nLevels-1` for top-down), the integration direction in `AirPressureAtInterface_B`, the upper/lower level selection in `AirPressure_A`, and the surface interface and integration direction in `GeopotentialHeightLevels_B`.
 

@@ -137,7 +137,7 @@ The EnKF-related MODEL methods are part of the `State`/`Increment` contract (wra
 - `State::allReduceInPlace(commEns)` / `Increment::allReduceInPlace(commEns)`: sum the object in place across the ensemble communicator. Every task in `commEns` must hold identically decomposed data (one member each on the same geometry decomposition), never the geometry's own comm. Summing then scaling gives an ensemble mean or variance without going through FieldSets.
 - `Increment::schur_quotient_with(Increment)`: elementwise divide; finite/0 is an error, 0/0 returns 0.
 
-Current callers in the bundle are the interface tests (`oops/src/test/interface/State.h`, `Increment.h`) and the coupled wrappers (`StateCoupled`, `IncrementCoupled`), which forward to each component. The local solvers and `StateSet`/`IncrementSet` statistics reduce through `oops::mpi::allReduceInPlace(commEns, atlas::FieldSet)` instead. Grid-point access for the solvers is `Increment::getLocal`/`setLocal` with a `GeometryIterator`.
+Callers in oops: `StateSet::ens_mean()` and `IncrementSet::ens_mean()`/`ens_var()` reduce with `State`/`Increment::allReduceInPlace(commEns)`; `RTPS::computeMultiplier` divides with `schur_quotient_with`; the coupled wrappers (`StateCoupled`, `IncrementCoupled`) forward to each component. Interface tests for `allReduceInPlace` and the `StateSet`/`IncrementSet` mean/variance live in `oops/src/test/interface/EnsembleInterfaces.h`; `schur_quotient_with` is tested in `test/interface/Increment.h`. Grid-point access for the solvers is `Increment::getLocal`/`setLocal` with a `GeometryIterator`.
 
 Model-specific placement: soca implements `allReduceInPlace` once on `Fields` (shared by State and Increment); pyiri-jedi backs all four on `FieldsPyiri`; fv3-jedi and mpas-jedi implement them on State and Increment directly.
 
@@ -154,7 +154,7 @@ dataset_[im * localtimes_ + it];                         // (*this)(it, im)
 
 `check_consistency` errors on non-divisible member or time counts and on mismatched valid times across members. Members are listed with `members:` or `members from template:` (`template`, `pattern`, `nmembers`, `zero padding`, `start`, `except`), each with optional `states:` for 4D.
 
-**Statistics**: `ens_mean()` accumulates local members then `oops::mpi::allReduceInPlace(commEns, fieldset)`; `IncrementSet` mean/variance likewise; `IncrementSet::dot_product_with` sums over `commTime` then `commEns`.
+**Statistics**: `ens_mean()` accumulates local members then calls `State::allReduceInPlace(commEns)` on each time's sum; `IncrementSet` mean/variance likewise via `Increment::allReduceInPlace(commEns)`; `IncrementSet::dot_product_with` sums over `commTime` then `commEns`.
 
 **LocalEnsembleDA** builds its `StateSet` with the default `commEns = commTime = mpi::myself()`: every rank reads every member on its own geometry patch, and spatial parallelism comes only from the geometry comm (grid points split across ranks, each rank solves its own points). Obs need a `Halo` (or `InefficientDistribution`) distribution or a `redistribution` so each rank sees the obs within localization range of its patch; `patchObs()` marks owned obs so halo copies are not double counted.
 

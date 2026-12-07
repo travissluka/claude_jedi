@@ -1,6 +1,6 @@
 # MPAS-JEDI
 
-> Last updated against commit `8f793a34` (2026-11-30). Run `cd bundle/mpas-jedi && git log --oneline 8f793a34..HEAD` to see what changed since.
+> Last updated against commit `6ecd121b` (2026-12-07). Run `cd bundle/mpas-jedi && git log --oneline 6ecd121b..HEAD` to see what changed since.
 >
 > **Covers:** mpas::Traits, mpas::{Geometry,State,Increment,Model,LinearModel,VariableChange}, unstructured Voronoi mesh, MPAS 8.0 core_atmosphere integration, variable-resolution support, RTTOV/ROPP-UFO optional operators, opaque-handle Fortran pattern.
 
@@ -17,7 +17,6 @@ Build/test quirks (MPAS 8.0 `core_atmosphere`, optional RTTOV/ROPP-UFO) in `clau
 | Geometry | `mpas::Geometry` |
 | State | `mpas::State` |
 | Increment | `mpas::Increment` |
-| Model | `mpas::Model` |
 | LinearModel | `mpas::Tlm` |
 | Covariance | `mpas::ErrorCovariance` |
 | VariableChange | `mpas::VariableChange` |
@@ -25,7 +24,7 @@ Build/test quirks (MPAS 8.0 `core_atmosphere`, optional RTTOV/ROPP-UFO) in `clau
 | LocalInterpolator | `oops::UnstructuredInterpolator` |
 | ObsLocalization | `ufo::ObsLocalization` |
 
-`Traits` also defines an empty `static void registerNorms() {}`.
+`Traits` also defines `static void registerNorms() {}` and `static void registerModels()` (`Traits.cc`), which registers `interface::Model<Traits, mpas::Model>` as `MPAS`.
 
 ## Source Layout (`src/mpasjedi/`)
 
@@ -37,6 +36,8 @@ All Fortran objects accessed via opaque integer handles (`F90geom`, `F90state`, 
 Wraps MPAS mesh in ATLAS `NodeColumns` function space. Reads MPAS namelist/streams files. Provides domain decomposition, coordinates, and connectivity to ATLAS MeshBuilder. Levels are top-down (flipped from MPAS bottom-to-top convention). Exposes `isRegional() const` (backed by `mpas_geo_is_regional_f90`) so callers can detect a regional mesh.
 
 Per-field `positive definite: true` in the template fields file marks a field positive definite; `posdef_fields()` returns the list, and `da_posdef` imposes the limits. Geometry setup warns if no field sets it.
+
+`mole_fraction_of_ozone_in_air` is a model field (MPAS io name `o3vmr`, `mpas io scaling factor: 1.0e6` from mol/mol to ppmv, positive definite); Model2GeoVars passes it through to the GeoVaL.
 
 ### State / Increment (`State/`, `Increment/`)
 State holds prognostic variables via Fortran `mpas_fields` type. Converts to/from ATLAS FieldSet for SABER/UFO interaction. Increment provides full linear algebra (`axpy`, `dot_product_with`, `schur_product_with`, `dirac`), serialization, and `getLocal`/`setLocal` for localization.

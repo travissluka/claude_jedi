@@ -1,6 +1,6 @@
 # Cross-Repo Interactions
 
-> Last updated 2026-11-30. Based on the same repo commits as the individual `claude/*.md` files.
+> Last updated 2026-12-07. Based on the same repo commits as the individual `claude/*.md` files.
 >
 > **Covers:** MODEL template contract (Geometry/State/Increment/Model/LinearModel/VariableChange/LinearVariableChange/ErrorCovariance/ModelAux*/LocalInterpolator/ModelData), ufo::ObsTraits, GetValues<MODEL,OBS>, saber::ErrorCovariance<MODEL>, instantiateCovarFactory, instantiateObsFilterFactory, instantiateObsLocFactory, ATLAS as shared data layer, impact map (what-changes-affects-what), C++/Fortran interop patterns (ISO_C_BINDING / opaque-handle / ATLAS bridge), coupled DA, CRTM integration.
 
@@ -13,7 +13,7 @@ oops::Variational<fv3jedi::Traits, ufo::ObsTraits>
 oops::LocalEnsembleDA<mpas::Traits, ufo::ObsTraits>
 ```
 
-- **`MODEL`** is a Traits struct (defined in each model repo) bundling all model-specific types: Geometry, State, Increment, Model, LinearModel, VariableChange, ErrorCovariance, etc. It must also define `static void registerNorms()` (may be empty), called by `oops::instantiateNormFactory<MODEL>()`.
+- **`MODEL`** is a Traits struct (defined in each model repo) bundling all model-specific types: Geometry, State, Increment, LinearModel, VariableChange, ErrorCovariance, etc. It must also define `static void registerNorms()` (may be empty), called by `oops::instantiateNormFactory<MODEL>()`, and `static void registerModels()`, called by `oops::instantiateModelFactory<MODEL>()`, which registers a `ModelMaker<MODEL, interface::Model<MODEL, IMPL>>` under each model name.
 - **`OBS`** is `ufo::ObsTraits` (`ufo/src/ufo/ObsTraits.h`), bundling observation types from both UFO and IODA: `ioda::ObsSpace`, `ioda::ObsVector`, `ufo::ObsOperator`, `ufo::GeoVaLs`, `ufo::ObsFilters`, `ufo::ObsBias`, etc.
 
 ## What MODEL Must Implement
@@ -69,6 +69,7 @@ Required constructors: `(Geometry, Variables, DateTime)` (zero), `(Geometry, Inc
 
 ### Model (Nonlinear): `Model(Geometry, Configuration)`
 
+Not a traits typedef: each implementation class `IMPL` is wrapped as `interface::Model<MODEL, IMPL>` and registered by `MODEL::registerModels()`. Required methods:
 `initialize(State)`, `step(State, ModelAuxControl)`, `finalize(State)`, `timeResolution()`.
 
 ### LinearModel (TLM/ADM): `LinearModel(Geometry, Configuration)`
@@ -162,7 +163,7 @@ SABER block base classes are `OuterBlockBase` / `CentralBlockBase` (wrapped by `
 
 **OBS-side contract points that cost time:**
 
-- `OBS::ObsSpace` has no oops base class (`ioda::ObsSpace` and the toy ObsSpaces derive only from `util::Printable`). It must provide `timeWindow()` (returning `util::TimeWindow`), which `oops::ObsSpace::windowStart()`/`windowEnd()` read, and `redistribute(const eckit::Configuration &)`; `oops::ObsSpaces::redistribute` forwards each `obs space.redistribution:` subconfig when present.
+- `OBS::ObsSpace` has no oops base class (`ioda::ObsSpace` and the toy ObsSpaces derive only from `util::Printable`). oops wraps it in `oops::interface::ObsSpace<OBS>`; `oops::ObsSpace<OBS>` (`base/ObsSpace.h`) derives from that wrapper and also holds the obs space's `observers:` entry, exposed as `obs_config()`, `operator_config()`, `obserror_config()`. `OBS::ObsSpace` must provide `const util::TimeWindow & timeWindow() const` (the wrapper's `timeWindow()` returns that const ref, and `windowStart()`/`windowEnd()` read it) and `redistribute(const eckit::Configuration &)`; `oops::ObsSpaces::redistribute` forwards each `obs space.redistribution:` subconfig when present.
 - `simulateObs` takes its obs-aux argument **non-const**: `simulateObs(const GeoVaLs_ &, ObsVector_ &, ObsAuxControl_ & obsaux, const ObsDataInt_ &, ObsVector_ &, ObsDiags_ &)` in both `oops::ObsOperatorBase` and `oops::interface::ObsOperator`, mirrored by `ufo::ObsOperator::simulateObs(..., ObsBias &, ...)`. This lets an operator initialize bias coefficients while computing H(x) (the ufo VarBC cold start). Any out-of-tree `OBS::ObsOperator` must match.
 - `oops::ObsSpaces<OBS>` is constructed from the **whole `observations:` section**, not the `observers:` list. The obs-space specs must sit under `observers:` (absent key → `eckit::UserError`), and keys directly under `observations:` act as per-obs-space defaults (`detail::applyObsSpaceDefaults`; keys listed in `oops.md`). Every driver that builds `ObsSpaces` (including mains such as ufo's `RunCRTM`) and every obs YAML must use this shape.
 
